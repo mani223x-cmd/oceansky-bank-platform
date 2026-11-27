@@ -51,6 +51,8 @@ import type {
   ChatMessage,
   CreditAccountPayload,
   CreditAccountResult,
+  DebitAccountPayload,
+  DebitAccountResult,
   AdminAccountSummary,
   LedgerTransactionListResponse,
   LedgerTransactionDetailResponse,
@@ -953,6 +955,56 @@ export const adminService = {
 
       const result = await res.json();
       return result as ServiceResult<CreditAccountResult>;
+    } catch {
+      return err(
+        "Unable to reach the secure processing service. Please try again.",
+        "NETWORK_ERROR"
+      );
+    }
+  },
+
+  // --------------------------------------------------------------------------
+  // CP-14: Admin Debit Account (Worker-backed)
+  // --------------------------------------------------------------------------
+
+  async debitAccount(
+    payload: DebitAccountPayload,
+    idempotencyKey?: string
+  ): Promise<ServiceResult<DebitAccountResult>> {
+    const workerUrl = process.env.NEXT_PUBLIC_WORKER_URL;
+    if (!workerUrl) {
+      return err(
+        "The secure processing service is not configured. Set NEXT_PUBLIC_WORKER_URL in the environment variables.",
+        "SERVICE_NOT_CONFIGURED"
+      );
+    }
+
+    const adminToken = useAuthStore.getState().adminToken;
+    if (!adminToken) {
+      return err(
+        "Administrator authentication is required for this operation.",
+        "AUTH_NOT_READY"
+      );
+    }
+
+    // Use the caller-supplied key if provided; otherwise generate a new one.
+    // The frontend retains a key per unique payload so that retries after
+    // network errors reuse the same key (safe idempotent retry).
+    const key = idempotencyKey || crypto.randomUUID();
+
+    try {
+      const res = await fetch(`${workerUrl}/api/admin/debit-account`, {
+        method: "POST",
+        headers: {
+          Authorization: `Bearer ${adminToken}`,
+          "Content-Type": "application/json",
+          "X-Idempotency-Key": key,
+        },
+        body: JSON.stringify(payload),
+      });
+
+      const result = await res.json();
+      return result as ServiceResult<DebitAccountResult>;
     } catch {
       return err(
         "Unable to reach the secure processing service. Please try again.",

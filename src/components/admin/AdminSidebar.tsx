@@ -7,6 +7,7 @@ import {
   ArrowLeftRight,
   CreditCard,
   Banknote,
+  ArrowDownToLine,
   ScrollText as ScrollTextIcon,
   ShieldAlert,
   Headset,
@@ -58,6 +59,7 @@ const SECTIONS: NavSection[] = [
       { label: "Ledger History", icon: ScrollTextIcon, path: "/admin/ledger" },
       { label: "Cards", icon: CreditCard, path: "/admin/cards" },
       { label: "Credit Account", icon: Banknote, path: "/admin/credit-account" },
+      { label: "Debit Account", icon: ArrowDownToLine, path: "/admin/debit-account" },
     ],
   },
   {

@@ -553,3 +553,24 @@ export interface LedgerTransactionDetailResponse {
   transaction: LedgerTransactionDetail;
   auditEntries: LedgerAuditEntry[];
 }
+
+// ----------------------------------------------------------------------------
+// CP-14: Admin Debit Account
+// ----------------------------------------------------------------------------
+
+export interface DebitAccountPayload {
+  customerId: string;
+  accountId: string;
+  amount: number;
+  currency: string;
+  reason: string;
+  reference: string;
+}
+
+export interface DebitAccountResult {
+  transactionId: string;
+  newBalance: number;
+  newAvailableBalance: number;
+  debitedAt: ISODate;
+  reference: string;
+}

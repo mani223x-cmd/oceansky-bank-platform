@@ -21,6 +21,7 @@ import { AdminStaff } from "@/components/admin/admin/Staff";
 import { AdminAuditLogs } from "@/components/admin/admin/AuditLogs";
 import { AdminSettings } from "@/components/admin/admin/Settings";
 import { AdminCreditAccount } from "@/components/admin/admin/CreditAccount";
+import { AdminDebitAccount } from "@/components/admin/admin/DebitAccount";
 import { AdminLedgerHistory } from "@/components/admin/admin/LedgerHistory";
 
 export function AdminApp() {
@@ -105,6 +106,8 @@ function renderAdminView(view: string, params: string[]) {
       return <AdminSettings />;
     case "credit-account":
       return <AdminCreditAccount />;
+    case "debit-account":
+      return <AdminDebitAccount />;
     case "ledger":
       return <AdminLedgerHistory />;
     default:

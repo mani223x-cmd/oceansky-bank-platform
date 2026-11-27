@@ -45,6 +45,7 @@ import { fail, notFound } from "./response";
 import { handleHealth } from "./routes/health";
 import { handleVerify } from "./routes/verify";
 import { handleCreditAccount } from "./routes/credit-account";
+import { handleDebitAccount } from "./routes/debit-account";
 import { handleCustomerAccounts } from "./routes/customer-accounts";
 import { handleListTransactions, handleTransactionDetail } from "./routes/transactions";
 
@@ -53,6 +54,7 @@ const EXACT_ROUTES: Record<string, (request: Request, env: Env) => Promise<Respo
   "GET /api/health": handleHealth,
   "GET /api/admin/verify": handleVerify,
   "POST /api/admin/credit-account": handleCreditAccount,
+  "POST /api/admin/debit-account": handleDebitAccount,
   "GET /api/admin/transactions": handleListTransactions,
 };
 
