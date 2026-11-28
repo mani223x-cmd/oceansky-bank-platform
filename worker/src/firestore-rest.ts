@@ -1,29 +1,63 @@
 // ============================================================================
-// Firestore REST API Client
+// Firestore REST API Client (CP-15 corrected)
 // ----------------------------------------------------------------------------
-// Provides typed access to Firestore via the REST API using an OAuth2 access
-// token minted from the service account. This bypasses Firestore security
-// rules (service accounts have full access), so the Worker's own authorization
-// logic (token verification + admin claim check) is the enforcement layer.
-//
-// All paths use the /bank/data/ namespace — the Worker never touches root-level
-// collections (where LARD Collective data lives).
+// CP-15 corrections:
+//   1. runQuery endpoint uses the PARENT document path + :runQuery (not the
+//      collection path + :runQuery). This is required for nested collections.
+//   2. Pagination cursor uses the proper Firestore cursor object format
+//      { values: [...], before: false } instead of a raw array.
+//   3. mergeFields field paths are URL-encoded.
+//   4. Integer decoding guards against unsafe numeric values.
+//   5. Error messages mask raw Firestore/Google error bodies.
 // ============================================================================
 
 import { getAccessToken } from "./google-auth";
 
 const FIRESTORE_BASE = "https://firestore.googleapis.com/v1";
 
-/**
- * Returns the Firestore documents base URL for the configured project.
- */
 function documentsUrl(projectId: string): string {
   return `${FIRESTORE_BASE}/projects/${projectId}/databases/(default)/documents`;
 }
 
-// ----------------------------------------------------------------------------
+// ---------------------------------------------------------------------------
+// Path helpers — extract parent path and collection ID from a nested path.
+// For "bank/data/transactions", parent = "bank/data", collectionId = "transactions".
+// ---------------------------------------------------------------------------
+
+function splitCollectionPath(collectionPath: string): { parent: string; collectionId: string } {
+  const segments = collectionPath.split("/").filter(Boolean);
+  const collectionId = segments.pop() as string;
+  const parent = segments.join("/");
+  return { parent, collectionId };
+}
+
+/**
+ * Builds the runQuery URL for a given collection path.
+ * For nested collections like "bank/data/transactions", the URL is:
+ *   .../documents/bank/data:runQuery
+ * The collectionId is passed in the structuredQuery.from field.
+ */
+function runQueryUrl(projectId: string, collectionPath: string): string {
+  const { parent } = splitCollectionPath(collectionPath);
+  const base = documentsUrl(projectId);
+  return parent ? `${base}/${parent}:runQuery` : `${base}:runQuery`;
+}
+
+// ---------------------------------------------------------------------------
+// Error masking — wraps raw Firestore/Google error bodies in a generic message.
+// Prevents internal error details from leaking to API callers.
+// ---------------------------------------------------------------------------
+
+function maskFirestoreError(operation: string, status: number, rawBody: string): Error {
+  // Log the raw error for debugging (visible in wrangler tail / Cloudflare dashboard).
+  console.error(`Firestore ${operation} failed (${status}):`, rawBody);
+  // Return a generic error to the caller — no raw body leakage.
+  return new Error(`Firestore ${operation} failed (HTTP ${status}).`);
+}
+
+// ---------------------------------------------------------------------------
 // Firestore value encoding (JS → Firestore JSON)
-// ----------------------------------------------------------------------------
+// ---------------------------------------------------------------------------
 
 export function toFirestoreValue(value: unknown): Record<string, unknown> {
   if (value === null || value === undefined) {
@@ -59,9 +93,10 @@ export function toFirestoreValue(value: unknown): Record<string, unknown> {
   throw new Error(`Unsupported Firestore value type: ${typeof value}`);
 }
 
-// ----------------------------------------------------------------------------
+// ---------------------------------------------------------------------------
 // Firestore value decoding (Firestore JSON → JS)
-// ----------------------------------------------------------------------------
+// CP-15: integer decoding guards against unsafe numeric values.
+// ---------------------------------------------------------------------------
 
 export function fromFirestoreValue(value: Record<string, unknown>): unknown {
   if (value === null || value === undefined) {
@@ -69,7 +104,21 @@ export function fromFirestoreValue(value: Record<string, unknown>): unknown {
   }
   if ("nullValue" in value) return null;
   if ("booleanValue" in value) return value.booleanValue;
-  if ("integerValue" in value) return Number(value.integerValue);
+  if ("integerValue" in value) {
+    const raw = value.integerValue;
+    if (typeof raw === "string") {
+      const num = Number(raw);
+      // If the integer exceeds MAX_SAFE_INTEGER, return the string to avoid
+      // precision loss. Callers that need exact large integers should handle
+      // string values. For banking minor-unit amounts, this should never
+      // trigger (max ~9 trillion cents = 90 billion USD).
+      if (!Number.isSafeInteger(num)) {
+        return raw; // Return the string representation for very large integers.
+      }
+      return num;
+    }
+    return Number(raw);
+  }
   if ("doubleValue" in value) return value.doubleValue;
   if ("stringValue" in value) return value.stringValue;
   if ("timestampValue" in value) return value.timestampValue;
@@ -92,10 +141,6 @@ export function fromFirestoreValue(value: Record<string, unknown>): unknown {
   return undefined;
 }
 
-/**
- * Extracts the document fields from a Firestore document response and
- * converts them to a plain JS object.
- */
 export function decodeDocument(doc: {
   name?: string;
   fields?: Record<string, unknown>;
@@ -113,9 +158,21 @@ export function decodeDocument(doc: {
   return { id, data };
 }
 
-// ----------------------------------------------------------------------------
-// Firestore operations
-// ----------------------------------------------------------------------------
+// ---------------------------------------------------------------------------
+// Cursor builder — produces the proper Firestore cursor object.
+// CP-15: wraps raw values in { values: [...], before: false }.
+// ---------------------------------------------------------------------------
+
+function buildCursor(values: unknown[]): Record<string, unknown> {
+  return {
+    values: values.map((v) => toFirestoreValue(v)),
+    before: false, // startAfter → before: false
+  };
+}
+
+// ---------------------------------------------------------------------------
+// FirestoreClient
+// ---------------------------------------------------------------------------
 
 export class FirestoreClient {
   constructor(
@@ -132,10 +189,6 @@ export class FirestoreClient {
     };
   }
 
-  /**
-   * Gets a single document by its full path (e.g., "bank/data/customers/{uid}").
-   * Returns null if the document does not exist (404).
-   */
   async getDoc(path: string): Promise<Record<string, unknown> | null> {
     const url = `${documentsUrl(this.projectId)}/${path}`;
     const res = await fetch(url, { headers: await this.authHeaders() });
@@ -143,7 +196,7 @@ export class FirestoreClient {
     if (res.status === 404) return null;
     if (!res.ok) {
       const errorBody = await res.text();
-      throw new Error(`Firestore getDoc failed (${res.status}): ${errorBody}`);
+      throw maskFirestoreError("getDoc", res.status, errorBody);
     }
 
     const doc = await res.json();
@@ -151,10 +204,6 @@ export class FirestoreClient {
     return data;
   }
 
-  /**
-   * Creates a new document with an auto-generated ID.
-   * Returns the created document data (including the generated ID).
-   */
   async createDoc(
     collectionPath: string,
     data: Record<string, unknown>
@@ -174,24 +223,22 @@ export class FirestoreClient {
 
     if (!res.ok) {
       const errorBody = await res.text();
-      throw new Error(`Firestore createDoc failed (${res.status}): ${errorBody}`);
+      throw maskFirestoreError("createDoc", res.status, errorBody);
     }
 
     const doc = await res.json();
     return decodeDocument(doc as Parameters<typeof decodeDocument>[0]);
   }
 
-  /**
-   * Updates an existing document. By default, only the fields provided in
-   * `data` are written (field-level update, not full replacement).
-   */
   async updateDoc(
     path: string,
     data: Record<string, unknown>,
     options?: { mergeFields?: string[] }
   ): Promise<void> {
+    // CP-15: URL-encode each field path to prevent injection via field names
+    // containing &, =, or other URL-significant characters.
     const updateMask = options?.mergeFields
-      ? `?updateMask.fieldPaths=${options.mergeFields.join("&updateMask.fieldPaths=")}`
+      ? `?${options.mergeFields.map((f) => `updateMask.fieldPaths=${encodeURIComponent(f)}`).join("&")}`
       : "";
     const url = `${documentsUrl(this.projectId)}/${path}${updateMask}`;
     const body = {
@@ -208,21 +255,23 @@ export class FirestoreClient {
 
     if (!res.ok) {
       const errorBody = await res.text();
-      throw new Error(`Firestore updateDoc failed (${res.status}): ${errorBody}`);
+      throw maskFirestoreError("updateDoc", res.status, errorBody);
     }
   }
 
-  /**
-   * Queries documents in a collection with a single field filter.
-   * For complex queries, use runQuery() directly.
-   */
+  // --------------------------------------------------------------------------
+  // queryByField — CP-15: uses the correct runQuery endpoint for nested paths.
+  // --------------------------------------------------------------------------
+
   async queryByField(
     collectionPath: string,
     field: string,
     op: string,
     value: unknown
   ): Promise<Array<{ id: string; data: Record<string, unknown> }>> {
-    const url = `${documentsUrl(this.projectId)}/${collectionPath}:runQuery`;
+    const { collectionId } = splitCollectionPath(collectionPath);
+    const url = runQueryUrl(this.projectId, collectionPath);
+
     const filter = {
       fieldFilter: {
         field: { fieldPath: field },
@@ -234,12 +283,17 @@ export class FirestoreClient {
     const res = await fetch(url, {
       method: "POST",
       headers: await this.authHeaders(),
-      body: JSON.stringify({ structuredQuery: { from: [{ collectionId: collectionPath.split("/").pop() }], where: filter } }),
+      body: JSON.stringify({
+        structuredQuery: {
+          from: [{ collectionId }],
+          where: filter,
+        },
+      }),
     });
 
     if (!res.ok) {
       const errorBody = await res.text();
-      throw new Error(`Firestore query failed (${res.status}): ${errorBody}`);
+      throw maskFirestoreError("queryByField", res.status, errorBody);
     }
 
     const results = await res.json();
@@ -253,20 +307,9 @@ export class FirestoreClient {
   }
 
   // --------------------------------------------------------------------------
-  // Structured query — supports multiple filters, orderBy, limit, cursor
+  // runStructuredQuery — CP-15: correct endpoint + cursor format.
   // --------------------------------------------------------------------------
 
-  /**
-   * Runs a structured Firestore query with composite filters, ordering,
-   * limit, and cursor-based pagination.
-   *
-   * @param collectionPath The full collection path (e.g., "bank/data/transactions")
-   * @param options.filters Array of { field, op, value } — all combined with AND
-   * @param options.orderBy Array of { field, direction } — "ASCENDING" or "DESCENDING"
-   * @param options.limit Maximum number of documents to return
-   * @param options.startAfter Array of raw JS values for the cursor (encoded via toFirestoreValue)
-   * @returns Array of { id, data } documents
-   */
   async runStructuredQuery(
     collectionPath: string,
     options: {
@@ -276,14 +319,13 @@ export class FirestoreClient {
       startAfter?: Array<unknown>;
     }
   ): Promise<Array<{ id: string; data: Record<string, unknown> }>> {
-    const url = `${documentsUrl(this.projectId)}/${collectionPath}:runQuery`;
-    const collectionId = collectionPath.split("/").pop() as string;
+    const { collectionId } = splitCollectionPath(collectionPath);
+    const url = runQueryUrl(this.projectId, collectionPath);
 
     // Build the where clause.
     let where: Record<string, unknown> | undefined;
     if (options.filters && options.filters.length > 0) {
       if (options.filters.length === 1) {
-        // Single filter — use fieldFilter directly.
         const f = options.filters[0];
         where = {
           fieldFilter: {
@@ -293,7 +335,6 @@ export class FirestoreClient {
           },
         };
       } else {
-        // Multiple filters — use compositeFilter with AND.
         where = {
           compositeFilter: {
             op: "AND",
@@ -315,8 +356,11 @@ export class FirestoreClient {
       direction: o.direction,
     }));
 
-    // Build the cursor.
-    const startAfter = options.startAfter?.map((v) => toFirestoreValue(v));
+    // CP-15: Build the cursor as a proper Firestore cursor object.
+    let startAfterCursor: Record<string, unknown> | undefined;
+    if (options.startAfter && options.startAfter.length > 0) {
+      startAfterCursor = buildCursor(options.startAfter);
+    }
 
     // Assemble the structured query.
     const structuredQuery: Record<string, unknown> = {
@@ -325,7 +369,7 @@ export class FirestoreClient {
     if (where) structuredQuery.where = where;
     if (orderBy) structuredQuery.orderBy = orderBy;
     if (options.limit !== undefined) structuredQuery.limit = options.limit;
-    if (startAfter) structuredQuery.startAfter = startAfter;
+    if (startAfterCursor) structuredQuery.startAfter = startAfterCursor;
 
     const res = await fetch(url, {
       method: "POST",
@@ -335,7 +379,7 @@ export class FirestoreClient {
 
     if (!res.ok) {
       const errorBody = await res.text();
-      throw new Error(`Firestore runStructuredQuery failed (${res.status}): ${errorBody}`);
+      throw maskFirestoreError("runStructuredQuery", res.status, errorBody);
     }
 
     const results = await res.json();
@@ -349,13 +393,9 @@ export class FirestoreClient {
   }
 
   // --------------------------------------------------------------------------
-  // Transaction support — atomic read-modify-write operations
+  // Transaction support
   // --------------------------------------------------------------------------
 
-  /**
-   * Begins a Firestore read-write transaction.
-   * Returns the transaction ID (base64) to pass to getDocInTransaction + commit.
-   */
   async beginTransaction(): Promise<string> {
     const url = `${documentsUrl(this.projectId)}/:beginTransaction`;
     const res = await fetch(url, {
@@ -365,17 +405,13 @@ export class FirestoreClient {
     });
     if (!res.ok) {
       const errorBody = await res.text();
-      throw new Error(`Firestore beginTransaction failed (${res.status}): ${errorBody}`);
+      throw maskFirestoreError("beginTransaction", res.status, errorBody);
     }
     const body = (await res.json()) as { transaction?: string };
-    if (!body.transaction) throw new Error("beginTransaction returned no transaction ID");
+    if (!body.transaction) throw new Error("Firestore beginTransaction returned no transaction ID.");
     return body.transaction;
   }
 
-  /**
-   * Reads a document within a transaction (serialized — no concurrent modification
-   * between this read and the subsequent commit).
-   */
   async getDocInTransaction(
     path: string,
     transaction: string
@@ -389,7 +425,7 @@ export class FirestoreClient {
     });
     if (!res.ok) {
       const errorBody = await res.text();
-      throw new Error(`Firestore batchGet failed (${res.status}): ${errorBody}`);
+      throw maskFirestoreError("batchGet", res.status, errorBody);
     }
     const results = (await res.json()) as Array<{
       found?: { name?: string; fields?: Record<string, unknown>; updateTime?: string };
@@ -402,12 +438,6 @@ export class FirestoreClient {
     return { data, updateTime: found.updateTime };
   }
 
-  /**
-   * Commits a set of writes atomically within a transaction.
-   * Each write is a Firestore Write object. If any fails, the entire commit
-   * is rolled back. If a concurrent write invalidated the transaction, the
-   * commit fails with ABORTED — caller must retry.
-   */
   async commit(
     writes: Array<Record<string, unknown>>,
     transaction: string
@@ -420,13 +450,10 @@ export class FirestoreClient {
     });
     if (!res.ok) {
       const errorBody = await res.text();
-      throw new Error(`Firestore commit failed (${res.status}): ${errorBody}`);
+      throw maskFirestoreError("commit", res.status, errorBody);
     }
   }
 
-  /**
-   * Helper: builds the full Firestore document path for a relative path.
-   */
   docPath(relativePath: string): string {
     return `${documentsUrl(this.projectId)}/${relativePath}`;
   }

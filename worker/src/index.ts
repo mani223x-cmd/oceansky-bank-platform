@@ -95,7 +95,13 @@ function matchPattern(
       const routeSeg = route.segments[i];
       const pathSeg = pathSegments[i];
       if (routeSeg.startsWith(":")) {
-        params[routeSeg.slice(1)] = decodeURIComponent(pathSeg);
+        // CP-15: wrap decodeURIComponent in a try/catch to prevent uncaught
+        // errors from malformed percent-encoded segments.
+        try {
+          params[routeSeg.slice(1)] = decodeURIComponent(pathSeg);
+        } catch {
+          params[routeSeg.slice(1)] = pathSeg; // Fallback to the raw segment.
+        }
       } else if (routeSeg !== pathSeg) {
         matched = false;
         break;

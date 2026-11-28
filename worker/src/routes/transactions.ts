@@ -252,7 +252,16 @@ export async function handleListTransactions(
     if (cursorParam) {
       try {
         const decoded = atob(cursorParam);
-        const cursorValues = JSON.parse(decoded) as Array<unknown>;
+        const cursorValues = JSON.parse(decoded);
+        // CP-15: validate the cursor is an array before using it.
+        if (!Array.isArray(cursorValues)) {
+          return fail(
+            "Invalid cursor parameter — expected an array.",
+            ErrorCode.INVALID_QUERY_PARAM,
+            422,
+            env.ALLOWED_ORIGIN
+          );
+        }
         startAfter = cursorValues;
       } catch {
         return fail(

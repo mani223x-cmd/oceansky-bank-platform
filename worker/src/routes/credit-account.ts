@@ -117,6 +117,9 @@ export function toMinorUnits(amount: number, currency: string): number | null {
   if (places === undefined) return null;
   const factor = Math.pow(10, places);
   const minor = Math.round(amount * factor);
+  // CP-15: guard against integer overflow — reject values that exceed
+  // Number.MAX_SAFE_INTEGER to prevent precision loss in arithmetic.
+  if (!Number.isSafeInteger(minor)) return null;
   // Verify no precision was lost (the amount didn't have more decimals than allowed).
   const reconstructed = minor / factor;
   if (Math.abs(reconstructed - amount) > 1e-9) {
@@ -470,22 +473,38 @@ export async function executeCreditTransaction(
 
     if (storedRequest && storedResponse) {
       // Compare the stored request with the new request.
+      // CP-15: include reason in the comparison (was missing — inconsistent with debit).
       const matches =
         storedRequest.customerId === body.customerId &&
         storedRequest.accountId === body.accountId &&
         storedRequest.amount === body.amount &&
         storedRequest.currency === body.currency &&
+        storedRequest.reason === body.reason &&
         storedRequest.reference === body.reference;
 
       if (matches && storedResponse.ok === true) {
         // Same key, same payload, previous success — return cached response.
-        const cachedData = storedResponse.data as Record<string, unknown>;
+        // CP-15: validate the cached response data before returning it.
+        const cachedData = storedResponse.data as Record<string, unknown> | undefined;
+        if (!cachedData) {
+          throw new Error("IDEMPOTENCY_MISMATCH");
+        }
+        // Validate required fields exist with correct types.
+        if (
+          typeof cachedData.transactionId !== "string" ||
+          typeof cachedData.newBalance !== "number" ||
+          typeof cachedData.newAvailableBalance !== "number" ||
+          typeof cachedData.creditedAt !== "string" ||
+          typeof cachedData.reference !== "string"
+        ) {
+          throw new Error("IDEMPOTENCY_MISMATCH");
+        }
         const cachedResponse: CreditAccountResponse = {
-          transactionId: cachedData.transactionId as string,
-          newBalance: cachedData.newBalance as number,
-          newAvailableBalance: cachedData.newAvailableBalance as number,
-          creditedAt: cachedData.creditedAt as string,
-          reference: cachedData.reference as string,
+          transactionId: cachedData.transactionId,
+          newBalance: cachedData.newBalance,
+          newAvailableBalance: cachedData.newAvailableBalance,
+          creditedAt: cachedData.creditedAt,
+          reference: cachedData.reference,
         };
         throw new Error("IDEMPOTENCY_HIT:" + JSON.stringify(cachedResponse));
       } else {

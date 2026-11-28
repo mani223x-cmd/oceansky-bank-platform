@@ -270,13 +270,26 @@ export async function executeDebitTransaction(
         storedRequest.reference === body.reference;
 
       if (matches && storedResponse.ok === true) {
-        const cachedData = storedResponse.data as Record<string, unknown>;
+        // CP-15: validate the cached response data before returning it.
+        const cachedData = storedResponse.data as Record<string, unknown> | undefined;
+        if (!cachedData) {
+          throw new Error("IDEMPOTENCY_MISMATCH");
+        }
+        if (
+          typeof cachedData.transactionId !== "string" ||
+          typeof cachedData.newBalance !== "number" ||
+          typeof cachedData.newAvailableBalance !== "number" ||
+          typeof cachedData.debitedAt !== "string" ||
+          typeof cachedData.reference !== "string"
+        ) {
+          throw new Error("IDEMPOTENCY_MISMATCH");
+        }
         const cachedResponse: DebitAccountResponse = {
-          transactionId: cachedData.transactionId as string,
-          newBalance: cachedData.newBalance as number,
-          newAvailableBalance: cachedData.newAvailableBalance as number,
-          debitedAt: cachedData.debitedAt as string,
-          reference: cachedData.reference as string,
+          transactionId: cachedData.transactionId,
+          newBalance: cachedData.newBalance,
+          newAvailableBalance: cachedData.newAvailableBalance,
+          debitedAt: cachedData.debitedAt,
+          reference: cachedData.reference,
         };
         throw new Error("IDEMPOTENCY_HIT:" + JSON.stringify(cachedResponse));
       } else {

@@ -99,8 +99,11 @@ async function mintAccessToken(
   });
 
   if (!res.ok) {
+    // CP-15: mask the raw OAuth error body to prevent leaking Google's
+    // internal error details. Log the raw error for debugging.
     const errorBody = await res.text();
-    throw new Error(`Google OAuth token exchange failed: ${res.status} ${errorBody}`);
+    console.error(`Google OAuth token exchange failed (${res.status}):`, errorBody);
+    throw new Error(`Google OAuth token exchange failed (HTTP ${res.status}).`);
   }
 
   const body = (await res.json()) as {
