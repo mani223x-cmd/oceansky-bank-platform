@@ -162,9 +162,14 @@ export function OTPVerify() {
             <AlertCircle className="size-3.5 text-teal" /> About verification
           </p>
           <p>
-            Our secure six-digit verification system is being finalized.
-            Until it&apos;s available, email link verification is used.
-            After you click the verification link, refresh this page to continue.
+            We sent a verification link to your email. Click the link to verify
+            your address — you&apos;ll see an OceanSky Bank confirmation page,
+            not a generic form. After verification, return here and refresh to
+            access your dashboard.
+          </p>
+          <p className="pt-1 text-muted-foreground/70">
+            A six-digit verification code system is coming soon for even
+            faster, more secure verification.
           </p>
         </div>
 

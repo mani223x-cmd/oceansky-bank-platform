@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect } from "react";
+import { useEffect, useState } from "react";
 import { useRouterStore } from "@/lib/router";
 import { useAuthStore } from "@/lib/store/auth.store";
 import { auth } from "@/lib/firebase";
@@ -11,7 +11,10 @@ import { Login } from "@/components/customer/auth/Login";
 import { Register } from "@/components/customer/auth/Register";
 import { OTPVerify } from "@/components/customer/auth/OTPVerify";
 import { ForgotPassword } from "@/components/customer/auth/ForgotPassword";
+import { ResetPassword } from "@/components/customer/auth/ResetPassword";
+import { VerifyEmail } from "@/components/customer/auth/VerifyEmail";
 import { AdminLogin } from "@/components/admin/admin/AdminLogin";
+import { getActionCodeFromUrl, type ParsedActionCode } from "@/lib/firebase-action-helpers";
 
 /**
  * Root component for the OceanSky Bank application.
@@ -21,6 +24,11 @@ import { AdminLogin } from "@/components/admin/admin/AdminLogin";
  * - No mock tokens, no localStorage token persistence
  * - Email verification gate: unverified users CANNOT access the dashboard
  * - Admin authorization via Firebase custom claims (checked in AdminLogin)
+ *
+ * CP-16 Auth UX: Firebase action code detection
+ * - Password reset and email verification links open in-app branded pages
+ * - Action codes detected once on mount via state (not on every render)
+ * - This prevents premature unmounting of action-code child components
  */
 export function OceanSkyApp() {
   const { portal, view, init, go } = useRouterStore();
@@ -35,8 +43,28 @@ export function OceanSkyApp() {
   const clearAuth = useAuthStore((s) => s.clearAuth);
 
   // -------------------------------------------------------------------------
+  // Firebase action code detection — detect ONCE on mount and store in state.
+  // This prevents the action-code child components from being unmounted when
+  // OceanSkyApp re-renders (e.g., from onAuthStateChanged) after the child
+  // has called cleanActionCodeFromUrl().
+  // The state is initialized lazily from the URL to avoid a synchronous
+  // setState in an effect (React 19 lint rule).
+  // -------------------------------------------------------------------------
+  const [actionCode, setActionCode] = useState<ParsedActionCode | null>(() => {
+    if (typeof window !== "undefined") {
+      return getActionCodeFromUrl();
+    }
+    return null;
+  });
+
+  useEffect(() => {
+    // No-op — the state is initialized lazily above.
+    // This effect exists only to satisfy the exhaustive-deps rule if any
+    // external dependency is added in the future.
+  }, []);
+
+  // -------------------------------------------------------------------------
   // onAuthStateChanged — the single source of truth for auth state.
-  // Replaces the old mock token check. No localStorage tokens.
   // -------------------------------------------------------------------------
   useEffect(() => {
     const unsubscribe = onAuthStateChanged(auth, (fbUser) => {
@@ -57,12 +85,28 @@ export function OceanSkyApp() {
     return cleanup;
   }, [init]);
 
-  // Default route when hash is empty.
+  // Default route when hash is empty — but only if there's no action code
+  // (action code links may have no hash fragment).
   useEffect(() => {
-    if (typeof window !== "undefined" && !window.location.hash) {
+    if (typeof window !== "undefined" && !window.location.hash && !getActionCodeFromUrl()) {
       window.location.hash = "#/login";
     }
   }, []);
+
+  // -------------------------------------------------------------------------
+  // Firebase action code pages — rendered BEFORE auth state check so they
+  // work even when the user is not signed in (e.g., password reset).
+  // The action code is stored in state, so it persists across re-renders
+  // even after cleanActionCodeFromUrl() removes it from the URL.
+  // -------------------------------------------------------------------------
+  if (actionCode) {
+    if (actionCode.mode === "resetPassword") {
+      return <ResetPassword />;
+    }
+    if (actionCode.mode === "verifyEmail") {
+      return <VerifyEmail />;
+    }
+  }
 
   // -------------------------------------------------------------------------
   // Loading state — show splash while auth state is being determined.
@@ -101,8 +145,6 @@ export function OceanSkyApp() {
 
   // -------------------------------------------------------------------------
   // Admin portal.
-  // Admin login uses Firebase Auth + custom claim check.
-  // Admin dashboard requires: firebaseUid + isAdmin + emailVerified.
   // -------------------------------------------------------------------------
   if (portal === "admin") {
     if (view === "login") {
@@ -128,21 +170,15 @@ export function OceanSkyApp() {
       if (!isAuthView(view)) {
         return <Login />;
       }
-      // Fall through to auth view rendering above.
     } else if (!emailVerified) {
-      // VERIFICATION GATE — unverified users cannot access the dashboard.
-      // The OTPVerify screen shows a "verification required" message.
-      // No bypass. The 6-digit OTP system will be implemented in a later phase.
       if (!isAuthView(view)) {
         return <OTPVerify />;
       }
     } else {
-      // Authenticated AND verified — render the customer app.
       return <CustomerApp />;
     }
   }
 
-  // Fallback.
   return <Login />;
 }
 

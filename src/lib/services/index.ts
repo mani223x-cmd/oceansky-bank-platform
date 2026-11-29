@@ -222,7 +222,18 @@ export const authService = {
   async forgotPassword(email: string): Promise<ServiceResult<{ sent: boolean; destination: string }>> {
     const dest = email.replace(/^(.{2}).*(@.*)$/, "$1•••$2");
     try {
-      await sendPasswordResetEmail(auth, email.trim());
+      // CP-16 Auth UX: Use handleCodeInApp so the reset link opens
+      // the OceanSky Bank app (not a generic Firebase page).
+      // The link will have ?mode=resetPassword&oobCode=xxx query params
+      // that ResetPassword.tsx detects and processes in-app.
+      // The URL must be the clean app origin (no hash fragment).
+      const appUrl = process.env.NEXT_PUBLIC_APP_URL
+        || (typeof window !== "undefined" ? window.location.origin : "https://oceansky.bank");
+      const actionCodeSettings = {
+        url: appUrl,
+        handleCodeInApp: true,
+      };
+      await sendPasswordResetEmail(auth, email.trim(), actionCodeSettings);
       return ok({ sent: true, destination: dest });
     } catch {
       // Don't leak whether the email exists.
@@ -261,7 +272,18 @@ export const authService = {
       return err("You must be signed in to send a verification email.", "AUTH_NOT_SIGNED_IN");
     }
     try {
-      await sendEmailVerification(user);
+      // CP-16 Auth UX: Use handleCodeInApp so the verification link opens
+      // the OceanSky Bank app (not a generic Firebase page).
+      // The link will have ?mode=verifyEmail&oobCode=xxx query params
+      // that VerifyEmail.tsx detects and processes in-app.
+      // The URL must be the clean app origin (no hash fragment).
+      const appUrl = process.env.NEXT_PUBLIC_APP_URL
+        || (typeof window !== "undefined" ? window.location.origin : "https://oceansky.bank");
+      const actionCodeSettings = {
+        url: appUrl,
+        handleCodeInApp: true,
+      };
+      await sendEmailVerification(user, actionCodeSettings);
       return ok({ ok: true as const });
     } catch {
       return err("Unable to send verification email. Please try again later.", "AUTH_VERIFICATION_SEND_FAILED");
