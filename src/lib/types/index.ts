@@ -14,6 +14,7 @@ export type ISODate = string; // ISO 8601 string
 // Users & Authentication
 // ----------------------------------------------------------------------------
 export type UserStatus = "active" | "locked" | "dormant" | "pending";
+export type UserTier = "standard" | "premium" | "private";
 
 export interface User {
   id: ID;
@@ -81,7 +82,7 @@ export type AdminRole =
 // ----------------------------------------------------------------------------
 // Accounts & Balances
 // ----------------------------------------------------------------------------
-export type AccountType = "savings" | "current" | "fixed_deposit" | "domiciliary" | "joint";
+export type AccountType = "savings" | "checking" | "current" | "fixed_deposit" | "domiciliary" | "joint";
 
 export interface Account {
   id: ID;

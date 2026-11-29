@@ -4,11 +4,10 @@ import { Eye, EyeOff } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { useUIStore } from "@/lib/store/ui.store";
 import { formatMoneyDisplay } from "@/lib/format";
-import type { CurrencyCode } from "@/lib/store/currency.store";
 
 interface BalanceDisplayProps {
   amount: number;
-  sourceCurrency?: CurrencyCode;
+  sourceCurrency?: string;
   className?: string;
   /** Show the eye toggle button. Default true. */
   toggleable?: boolean;

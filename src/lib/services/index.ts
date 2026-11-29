@@ -13,6 +13,16 @@
 // ============================================================================
 import { v4 as uuid } from "uuid";
 import { useAuthStore } from "@/lib/store/auth.store";
+import { auth } from "@/lib/firebase";
+import { getAuthToken } from "@/lib/auth-helpers";
+import {
+  signInWithEmailAndPassword,
+  createUserWithEmailAndPassword,
+  signOut as firebaseSignOut,
+  sendPasswordResetEmail,
+  sendEmailVerification,
+  getIdTokenResult,
+} from "firebase/auth";
 import {
   MOCK_ACCOUNTS,
   MOCK_ADMIN_USERS,
@@ -63,6 +73,7 @@ import type {
   ServiceResult,
   Statement,
   SupportTicket,
+  TicketPriority,
   Transaction,
   TransferRequest,
   TransferResult,
@@ -106,31 +117,44 @@ function err<T>(error: string, code?: string): ServiceResult<T> {
 }
 
 // ----------------------------------------------------------------------------
-// AUTH SERVICE
+// AUTH SERVICE (CP-16 Phase 1 — Real Firebase Authentication)
+// ----------------------------------------------------------------------------
+// Uses the Firebase client SDK for email/password authentication.
+// No mock tokens. No fake OTP. Passwords are verified by Firebase Auth.
+//
+// VERIFICATION GATE:
+//   After login, the user's emailVerified flag is checked.
+//   Unverified users are blocked from the dashboard.
+//   The 6-digit OTP system will be implemented in a subsequent phase.
 // ----------------------------------------------------------------------------
 export const authService = {
-  async login(email: string, _password: string): Promise<ServiceResult<{ userId: string; otpRequired: boolean; otpDestination: string; otpChallengeId: string; otpCode: string }>> {
-    const user = db.users.find((u) => u.email.toLowerCase() === email.toLowerCase().trim());
-    if (!user) return err("No account found with this email.", "AUTH_NO_USER");
-    if (user.status === "locked") return err("Your account is locked. Please contact support.", "AUTH_LOCKED");
-    const challenge = {
-      userId: user.id,
-      otpRequired: true,
-      otpDestination: user.email.replace(/^(.{2}).*(@.*)$/, "$1•••$2"),
-      otpChallengeId: nextId("otp"),
-      otpCode: String(Math.floor(100000 + Math.random() * 900000)),
-    };
-    return delay(ok(challenge));
+  async login(email: string, password: string): Promise<ServiceResult<{ userId: string; emailVerified: boolean }>> {
+    try {
+      const cred = await signInWithEmailAndPassword(auth, email.trim(), password);
+      return ok({
+        userId: cred.user.uid,
+        emailVerified: cred.user.emailVerified,
+      });
+    } catch (e) {
+      const code = (e as { code?: string }).code || "";
+      if (code.includes("invalid-credential") || code.includes("wrong-password") || code.includes("user-not-found")) {
+        return err("Invalid email or password.", "AUTH_INVALID_CREDENTIALS");
+      }
+      if (code.includes("too-many-requests")) {
+        return err("Too many attempts. Please try again later.", "AUTH_RATE_LIMITED");
+      }
+      if (code.includes("network-request-failed")) {
+        return err("Network error. Please check your connection.", "AUTH_NETWORK");
+      }
+      return err("Sign in failed. Please try again.", "AUTH_FAILED");
+    }
   },
 
-  async verifyOtp(challenge: { userId: string; otpCode: string }): Promise<ServiceResult<{ userId: string; token: string; scope: "customer" }>> {
-    const user = db.users.find((u) => u.id === challenge.userId);
-    if (!user) return err("Invalid challenge.", "AUTH_INVALID_CHALLENGE");
-    if (challenge.otpCode.length !== 6) return err("OTP must be 6 digits.", "AUTH_OTP_LEN");
-    // Mock accepts any 6-digit OTP, but for dev we expose the generated code
-    // via console for convenience.
-    user.lastLoginAt = new Date().toISOString();
-    return delay(ok({ userId: user.id, token: `mock_${uuid()}`, scope: "customer" as const }));
+  async verifyOtp(_challenge: { userId: string; otpCode: string }): Promise<ServiceResult<{ userId: string; verified: boolean }>> {
+    // CP-16: The fake OTP acceptance is REMOVED.
+    // The 6-digit OTP system is not yet implemented.
+    // This method always returns an error — verification is not available.
+    return err("Email verification is required but the verification system is not yet available.", "OTP_NOT_IMPLEMENTED");
   },
 
   async register(payload: {
@@ -139,63 +163,118 @@ export const authService = {
     email: string;
     phone: string;
     password: string;
-  }): Promise<ServiceResult<{ userId: string; otpRequired: boolean; otpDestination: string; otpChallengeId: string; otpCode: string }>> {
-    if (db.users.some((u) => u.email.toLowerCase() === payload.email.toLowerCase())) {
-      return err("An account with this email already exists.", "AUTH_EMAIL_TAKEN");
+  }): Promise<ServiceResult<{ userId: string; emailVerified: boolean }>> {
+    try {
+      const cred = await createUserWithEmailAndPassword(auth, payload.email.trim(), payload.password);
+      // Send Firebase email verification link.
+      // This serves as the interim verification mechanism until the
+      // 6-digit OTP system is implemented.
+      try {
+        await sendEmailVerification(cred.user);
+      } catch {
+        // Non-fatal — the user can request a resend from the verification screen.
+      }
+      // Store the customer profile in the mock db (will be migrated to Firestore
+      // in a subsequent phase). The Firebase UID is the source of truth.
+      const newUser: User = {
+        id: cred.user.uid,
+        firstName: payload.firstName,
+        lastName: payload.lastName,
+        email: payload.email.trim(),
+        phone: payload.phone,
+        status: "pending",
+        tier: "standard",
+        createdAt: new Date().toISOString(),
+        kycVerified: false,
+        nationality: "United States",
+      };
+      db.users.push(newUser);
+      // Create a starter account
+      const account: Account = {
+        id: nextId("acc"),
+        userId: newUser.id,
+        accountNumber: String(Math.floor(1000000000 + Math.random() * 8999999999)),
+        accountType: "savings",
+        currency: "USD",
+        balance: 0,
+        availableBalance: 0,
+        status: "active",
+        openedAt: new Date().toISOString(),
+        interestRatePct: 4.0,
+      };
+      db.accounts.push(account);
+      return ok({
+        userId: cred.user.uid,
+        emailVerified: false, // New users are never verified immediately
+      });
+    } catch (e) {
+      const code = (e as { code?: string }).code || "";
+      if (code.includes("email-already-in-use")) {
+        return err("An account with this email already exists.", "AUTH_EMAIL_TAKEN");
+      }
+      if (code.includes("weak-password")) {
+        return err("Password is too weak. Use at least 8 characters.", "AUTH_WEAK_PASSWORD");
+      }
+      return err("Registration failed. Please try again.", "AUTH_FAILED");
     }
-    const newUser: User = {
-      id: nextId("usr"),
-      firstName: payload.firstName,
-      lastName: payload.lastName,
-      email: payload.email,
-      phone: payload.phone,
-      status: "pending",
-      tier: "standard",
-      createdAt: new Date().toISOString(),
-      kycVerified: false,
-      nationality: "United States",
-    };
-    db.users.push(newUser);
-    // Create a starter account
-    const account: Account = {
-      id: nextId("acc"),
-      userId: newUser.id,
-      accountNumber: String(Math.floor(1000000000 + Math.random() * 8999999999)),
-      accountType: "savings",
-      currency: "USD",
-      balance: 0,
-      availableBalance: 0,
-      status: "active",
-      openedAt: new Date().toISOString(),
-      interestRatePct: 4.0,
-    };
-    db.accounts.push(account);
-    return delay(ok({
-      userId: newUser.id,
-      otpRequired: true,
-      otpDestination: payload.email.replace(/^(.{2}).*(@.*)$/, "$1•••$2"),
-      otpChallengeId: nextId("otp"),
-      otpCode: String(Math.floor(100000 + Math.random() * 900000)),
-    }));
   },
 
   async forgotPassword(email: string): Promise<ServiceResult<{ sent: boolean; destination: string }>> {
-    const user = db.users.find((u) => u.email.toLowerCase() === email.toLowerCase());
     const dest = email.replace(/^(.{2}).*(@.*)$/, "$1•••$2");
-    if (!user) return delay(ok({ sent: false, destination: dest })); // don't leak existence
-    return delay(ok({ sent: true, destination: dest }));
+    try {
+      await sendPasswordResetEmail(auth, email.trim());
+      return ok({ sent: true, destination: dest });
+    } catch {
+      // Don't leak whether the email exists.
+      return ok({ sent: false, destination: dest });
+    }
   },
 
-  async adminLogin(email: string, _password: string): Promise<ServiceResult<{ adminId: string; token: string; scope: "admin" }>> {
-    const admin = db.admins.find((a) => a.email.toLowerCase() === email.toLowerCase().trim());
-    if (!admin) return err("No admin account found.", "ADM_NO_USER");
-    if (admin.status !== "active") return err("Admin account suspended.", "ADM_SUSPENDED");
-    admin.lastActiveAt = new Date().toISOString();
-    return delay(ok({ adminId: admin.id, token: `mock_admin_${uuid()}`, scope: "admin" as const }));
+  async adminLogin(email: string, password: string): Promise<ServiceResult<{ adminId: string; isAdmin: boolean; emailVerified: boolean }>> {
+    try {
+      const cred = await signInWithEmailAndPassword(auth, email.trim(), password);
+      // Check the admin custom claim from the ID token.
+      const tokenResult = await getIdTokenResult(cred.user);
+      const isAdmin = tokenResult.claims.admin === true;
+      if (!isAdmin) {
+        // Not an admin — sign out and reject.
+        await firebaseSignOut(auth);
+        return err("Not authorized. Admin access required.", "AUTH_NOT_ADMIN");
+      }
+      return ok({
+        adminId: cred.user.uid,
+        isAdmin: true,
+        emailVerified: cred.user.emailVerified,
+      });
+    } catch (e) {
+      const code = (e as { code?: string }).code || "";
+      if (code.includes("invalid-credential") || code.includes("wrong-password") || code.includes("user-not-found")) {
+        return err("Invalid email or password.", "AUTH_INVALID_CREDENTIALS");
+      }
+      return err("Sign in failed. Please try again.", "AUTH_FAILED");
+    }
+  },
+
+  async sendVerificationEmail(): Promise<ServiceResult<{ ok: true }>> {
+    const user = auth.currentUser;
+    if (!user) {
+      return err("You must be signed in to send a verification email.", "AUTH_NOT_SIGNED_IN");
+    }
+    try {
+      await sendEmailVerification(user);
+      return ok({ ok: true as const });
+    } catch {
+      return err("Unable to send verification email. Please try again later.", "AUTH_VERIFICATION_SEND_FAILED");
+    }
   },
 
   async logout(): Promise<ServiceResult<{ ok: true }>> {
-    return delay(ok({ ok: true as const }));
+    try {
+      await firebaseSignOut(auth);
+      return ok({ ok: true as const });
+    } catch {
+      return ok({ ok: true as const }); // Always succeed locally
+    }
   },
 };
 
@@ -559,7 +638,7 @@ export const supportService = {
     }
     return delay(ok(msg), 200);
   },
-  async createTicket(payload: { userId: string; subject: string; category: string; priority?: "low" | "medium" | "high" }): Promise<ServiceResult<SupportTicket>> {
+  async createTicket(payload: { userId: string; subject: string; category: string; priority?: TicketPriority }): Promise<ServiceResult<SupportTicket>> {
     const ticket: SupportTicket = {
       id: nextId("tkt"),
       userId: payload.userId,
@@ -932,7 +1011,7 @@ export const adminService = {
     // The admin token must be a real Firebase ID token. Currently the auth
     // store holds a mock token — the Worker will reject it. This is the
     // correct behavior: the Worker is the security boundary.
-    const adminToken = useAuthStore.getState().adminToken;
+    const adminToken = await getAuthToken();
     if (!adminToken) {
       return err(
         "Administrator authentication is required for this operation.",
@@ -979,7 +1058,7 @@ export const adminService = {
       );
     }
 
-    const adminToken = useAuthStore.getState().adminToken;
+    const adminToken = await getAuthToken();
     if (!adminToken) {
       return err(
         "Administrator authentication is required for this operation.",
@@ -1022,7 +1101,7 @@ export const adminService = {
       );
     }
 
-    const adminToken = useAuthStore.getState().adminToken;
+    const adminToken = await getAuthToken();
     if (!adminToken) {
       return err(
         "Administrator authentication is required.",
@@ -1077,7 +1156,7 @@ export const adminService = {
       );
     }
 
-    const adminToken = useAuthStore.getState().adminToken;
+    const adminToken = await getAuthToken();
     if (!adminToken) {
       return err(
         "Administrator authentication is required for this operation.",
@@ -1126,7 +1205,7 @@ export const adminService = {
       );
     }
 
-    const adminToken = useAuthStore.getState().adminToken;
+    const adminToken = await getAuthToken();
     if (!adminToken) {
       return err(
         "Administrator authentication is required.",

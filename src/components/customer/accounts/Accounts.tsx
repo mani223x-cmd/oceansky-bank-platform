@@ -73,6 +73,11 @@ const TYPE_META: Record<AccountType, TypeMeta> = {
     icon: PiggyBank,
     badgeClass: "bg-teal/10 text-teal border-teal/25",
   },
+  checking: {
+    label: "Checking",
+    icon: Landmark,
+    badgeClass: "bg-ocean/10 text-ocean border-ocean/25",
+  },
   current: {
     label: "Current",
     icon: Landmark,

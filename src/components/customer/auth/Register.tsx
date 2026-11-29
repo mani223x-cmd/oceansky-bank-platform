@@ -1,7 +1,6 @@
 "use client";
 import { useState } from "react";
 import { useRouterStore } from "@/lib/router";
-import { useAuthStore } from "@/lib/store/auth.store";
 import { services } from "@/lib/services";
 import { AuthShell } from "@/components/customer/auth/Login";
 import { Logo } from "@/components/shared/Logo";
@@ -34,8 +33,6 @@ interface FieldErrors {
 
 export function Register() {
   const go = useRouterStore((s) => s.go);
-  const setUser = useAuthStore((s) => s.setUser);
-  const setPendingChallenge = useAuthStore((s) => s.setPendingChallenge);
 
   const [firstName, setFirstName] = useState("");
   const [lastName, setLastName] = useState("");
@@ -92,6 +89,9 @@ export function Register() {
 
     setLoading(true);
     try {
+      // CP-16: Real Firebase Authentication.
+      // createUserWithEmailAndPassword creates the user in Firebase Auth.
+      // A verification email is sent automatically.
       const res = await services.auth.register({
         firstName: firstName.trim(),
         lastName: lastName.trim(),
@@ -105,39 +105,15 @@ export function Register() {
         return;
       }
 
-      // Fetch the newly created user record so the store holds real data.
-      const userRes = await services.user.getById(res.data.userId);
-      if (userRes.ok && userRes.data) {
-        setUser(userRes.data);
-      } else {
-        // Fallback: a lightweight placeholder if the lookup fails.
-        setUser({
-          id: res.data.userId,
-          firstName: firstName.trim(),
-          lastName: lastName.trim(),
-          email: email.trim(),
-          phone: phone.trim(),
-          status: "pending",
-          tier: "standard",
-          createdAt: new Date().toISOString(),
-          kycVerified: false,
-          nationality: "American",
-        });
-      }
-
-      setPendingChallenge({
-        userId: res.data.userId,
-        otpChallengeId: res.data.otpChallengeId,
-        otpCode: res.data.otpCode,
-        destination: res.data.otpDestination,
-      });
-
+      // The onAuthStateChanged listener in OceanSkyApp picks up the new
+      // Firebase user automatically. The user is NOT email-verified, so
+      // they are routed to the verification gate.
       toast({
         title: "Account created — verify your email",
-        description: `A 6-digit code was sent to ${res.data.otpDestination}.`,
+        description: "A verification link has been sent to your email address. Please verify to access your dashboard.",
       });
       go("/otp");
-    } catch (err) {
+    } catch {
       toast({ title: "Network error", description: "Please try again.", variant: "destructive" });
     }
     setLoading(false);

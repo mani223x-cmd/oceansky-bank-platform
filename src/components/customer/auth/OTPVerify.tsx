@@ -1,59 +1,57 @@
 "use client";
-import { useEffect, useRef, useState } from "react";
+
+import { useState, useEffect } from "react";
 import { useRouterStore } from "@/lib/router";
 import { useAuthStore } from "@/lib/store/auth.store";
 import { services } from "@/lib/services";
+import { auth } from "@/lib/firebase";
 import { AuthShell } from "@/components/customer/auth/Login";
 import { Logo } from "@/components/shared/Logo";
-import { OTPInput, OTPSlot } from "@/components/shared/OTPInput";
 import { Button } from "@/components/ui/button";
-import { Label } from "@/components/ui/label";
+import { Card, CardContent } from "@/components/ui/card";
 import { toast } from "@/hooks/use-toast";
-import type { LucideIcon } from "lucide-react";
-import {
-  ShieldCheck,
-  Mail,
-  Smartphone,
-  ArrowRight,
-  ArrowLeft,
-  KeyRound,
-  RefreshCw,
-} from "lucide-react";
+import { MailCheck, Clock, AlertCircle, LogOut, RefreshCw } from "lucide-react";
 
-const RESEND_SECONDS = 60;
-
+/**
+ * CP-16 Phase 1: Verification Gate
+ *
+ * The fake OTP acceptance is REMOVED. This screen now serves as the
+ * email verification gate:
+ *
+ * - If the user is NOT signed in → redirect to login.
+ * - If the user IS signed in but NOT email-verified → show "verification required"
+ *   with a "resend verification email" button.
+ * - If the user IS signed in AND email-verified → redirect to dashboard.
+ *
+ * The 6-digit OTP system will be implemented in a subsequent phase.
+ * Until then, Firebase's emailVerified flag (set when the user clicks the
+ * verification link in their email) serves as the verification mechanism.
+ *
+ * NO BYPASS. Unverified users cannot access the dashboard.
+ */
 export function OTPVerify() {
   const go = useRouterStore((s) => s.go);
-  const pendingChallenge = useAuthStore((s) => s.pendingChallenge);
-  const setPendingChallenge = useAuthStore((s) => s.setPendingChallenge);
-  const setToken = useAuthStore((s) => s.setToken);
-  const email = useAuthStore((s) => s.user?.email);
+  const firebaseUid = useAuthStore((s) => s.firebaseUid);
+  const emailVerified = useAuthStore((s) => s.emailVerified);
+  const email = useAuthStore((s) => s.email);
+  const [sending, setSending] = useState(false);
+  const [resentAt, setResentAt] = useState<number | null>(null);
 
-  const [code, setCode] = useState("");
-  const [loading, setLoading] = useState(false);
-  const [resending, setResending] = useState(false);
-  const [seconds, setSeconds] = useState(RESEND_SECONDS);
-  const [channel, setChannel] = useState<"email" | "sms">("email");
-  const redirectedRef = useRef(false);
-
-  // If no pending challenge (e.g. user navigated here directly), send them
-  // back to login so they can start a real flow.
+  // If not signed in, redirect to login.
   useEffect(() => {
-    if (!pendingChallenge && !redirectedRef.current) {
-      redirectedRef.current = true;
+    if (!firebaseUid) {
       go("/login");
     }
-  }, [pendingChallenge, go]);
+  }, [firebaseUid, go]);
 
-  // Resend countdown — ticks every second while the form is mounted.
+  // If already verified, redirect to dashboard.
   useEffect(() => {
-    if (seconds <= 0) return;
-    const t = setInterval(() => setSeconds((s) => (s > 0 ? s - 1 : 0)), 1000);
-    return () => clearInterval(t);
-  }, [seconds]);
+    if (firebaseUid && emailVerified) {
+      go("/dashboard");
+    }
+  }, [firebaseUid, emailVerified, go]);
 
-  if (!pendingChallenge) {
-    // Minimal placeholder while the redirect effect runs.
+  if (!firebaseUid) {
     return (
       <AuthShell side={<SidePanel />}>
         <div className="space-y-6">
@@ -64,182 +62,119 @@ export function OTPVerify() {
     );
   }
 
-  const destination = pendingChallenge.destination;
-  const codeReady = code.length === 6;
-
-  async function verify() {
-    if (!pendingChallenge || code.length !== 6) return;
-    setLoading(true);
+  async function handleResend() {
+    setSending(true);
     try {
-      const res = await services.auth.verifyOtp({
-        userId: pendingChallenge.userId,
-        otpCode: code,
-      });
-      if (!res.ok || !res.data) {
-        toast({ title: res.error || "Invalid code", variant: "destructive" });
-        setLoading(false);
-        return;
+      const res = await services.auth.sendVerificationEmail();
+      if (res.ok) {
+        setResentAt(Date.now());
+        toast({
+          title: "Verification email sent",
+          description: "Please check your inbox and click the verification link.",
+        });
+      } else {
+        toast({
+          title: "Could not send verification email",
+          description: res.error || "Please try again later.",
+          variant: "destructive",
+        });
       }
-      setToken(res.data.token);
+    } catch {
       toast({
-        title: "Verified",
-        description: "You're signed in. Taking you to your dashboard…",
+        title: "Network error",
+        description: "Please try again.",
+        variant: "destructive",
       });
-      go("/dashboard");
-    } catch (err) {
-      toast({ title: "Network error", description: "Please try again.", variant: "destructive" });
     }
-    setLoading(false);
+    setSending(false);
   }
 
-  async function resend() {
-    if (!email) {
-      toast({ title: "No email on file", description: "Please sign in again.", variant: "destructive" });
-      go("/login");
-      return;
-    }
-    setResending(true);
-    try {
-      // Re-issue a challenge via the login endpoint using the stored email.
-      const res = await services.auth.login(email, "");
-      if (!res.ok || !res.data) {
-        toast({ title: res.error || "Could not resend code", variant: "destructive" });
-        setResending(false);
-        return;
-      }
-      setPendingChallenge({
-        userId: res.data.userId,
-        otpChallengeId: res.data.otpChallengeId,
-        otpCode: res.data.otpCode,
-        destination: res.data.otpDestination,
-      });
-      setSeconds(RESEND_SECONDS);
-      toast({ title: "New OTP sent", description: `Code sent to ${res.data.otpDestination}.` });
-    } catch (err) {
-      toast({ title: "Network error", variant: "destructive" });
-    }
-    setResending(false);
+  async function handleSignOut() {
+    await services.auth.logout();
+    go("/login");
   }
 
-  function switchChannel() {
-    setChannel((c) => (c === "email" ? "sms" : "email"));
-    toast({
-      title: "Verification channel switched",
-      description: "You can request your next code via either email or SMS.",
-    });
-  }
+  // Show countdown if recently resent (60 seconds).
+  const canResend = !resentAt || Date.now() - resentAt > 60_000;
 
   return (
     <AuthShell side={<SidePanel />}>
       <div className="space-y-6">
         <div className="lg:hidden"><Logo size="md" /></div>
 
-        <div className="space-y-1">
-          <button
-            type="button"
-            onClick={() => go("/login")}
-            className="inline-flex items-center gap-1 text-xs text-muted-foreground hover:text-foreground mb-2"
-          >
-            <ArrowLeft className="size-3" /> Back to sign in
-          </button>
-          <div className="flex items-center gap-2">
-            <div className="grid place-items-center size-9 rounded-lg bg-teal/10 text-teal ring-1 ring-teal/20">
-              <KeyRound className="size-5" />
-            </div>
-            <div>
-              <h1 className="text-2xl font-bold tracking-tight">Verify it&apos;s you</h1>
-              <p className="text-sm text-muted-foreground">Enter the code sent to {destination}</p>
-            </div>
+        <div className="space-y-2">
+          <div className="grid place-items-center size-14 rounded-full bg-amber-50">
+            <MailCheck className="size-7 text-amber-600" />
           </div>
+          <h1 className="text-2xl font-bold tracking-tight text-center">Verify your email</h1>
+          <p className="text-sm text-muted-foreground text-center">
+            To access your OceanSky dashboard, you need to verify your email address.
+          </p>
         </div>
 
-        <form
-          onSubmit={(e) => {
-            e.preventDefault();
-            if (codeReady && !loading) verify();
-          }}
-          className="space-y-6"
-        >
-          <div className="space-y-2">
-            <Label>One-time code</Label>
-            <OTPInput
-              maxLength={6}
-              value={code}
-              onChange={(v) => setCode(v)}
-              autoFocus
-              containerClassName="justify-between sm:justify-start"
-            >
-              <div className="flex items-center gap-2">
-                <OTPSlot index={0} />
-                <OTPSlot index={1} />
-                <OTPSlot index={2} />
+        <Card className="border-amber-200 bg-amber-50/50">
+          <CardContent className="p-4 space-y-3">
+            <div className="flex items-start gap-3">
+              <Clock className="size-5 text-amber-600 shrink-0 mt-0.5" />
+              <div className="text-sm space-y-1">
+                <p className="font-medium text-amber-900">Verification required</p>
+                <p className="text-amber-700">
+                  We sent a verification link to{" "}
+                  <strong>{email || "your email address"}</strong>.
+                  Click the link in the email to verify your account.
+                </p>
               </div>
-              <span className="text-muted-foreground">–</span>
-              <div className="flex items-center gap-2">
-                <OTPSlot index={3} />
-                <OTPSlot index={4} />
-                <OTPSlot index={5} />
-              </div>
-            </OTPInput>
-            <p className="text-xs text-muted-foreground">
-              {codeReady
-                ? "Looks complete — tap Verify to continue."
-                : "Enter all 6 digits to continue."}
-            </p>
-          </div>
+            </div>
+          </CardContent>
+        </Card>
 
-          <Button type="submit" className="w-full" disabled={!codeReady || loading}>
-            {loading ? (
-              "Verifying…"
+        <div className="space-y-3">
+          <Button
+            onClick={handleResend}
+            disabled={sending || !canResend}
+            className="w-full"
+            variant="outline"
+          >
+            {sending ? (
+              "Sending…"
+            ) : canResend ? (
+              <>
+                <RefreshCw className="size-4 mr-1" /> Resend verification email
+              </>
             ) : (
               <>
-                Verify <ArrowRight className="size-4 ml-1" />
+                <Clock className="size-4 mr-1" /> Resend available in {Math.ceil((60_000 - (Date.now() - (resentAt || 0))) / 1000)}s
               </>
             )}
           </Button>
-        </form>
 
-        <div className="space-y-3">
-          <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2">
-            <Button
-              type="button"
-              variant="outline"
-              size="sm"
-              disabled={seconds > 0 || resending}
-              onClick={resend}
-              className="w-full sm:w-auto"
-            >
-              <RefreshCw className="size-3.5 mr-1" />
-              {seconds > 0 ? `Resend code (${seconds}s)` : resending ? "Sending…" : "Resend code"}
-            </Button>
-            <button
-              type="button"
-              onClick={switchChannel}
-              className="text-xs text-teal hover:underline inline-flex items-center gap-1 justify-center sm:justify-start"
-            >
-              {channel === "email" ? (
-                <>
-                  <Smartphone className="size-3.5" /> Use a different channel
-                </>
-              ) : (
-                <>
-                  <Mail className="size-3.5" /> Use a different channel
-                </>
-              )}
-            </button>
-          </div>
+          <Button
+            onClick={handleSignOut}
+            variant="ghost"
+            className="w-full"
+          >
+            <LogOut className="size-4 mr-1" /> Sign out
+          </Button>
+        </div>
 
-          <div className="text-center text-xs text-muted-foreground">
-            Didn&apos;t get it? Check spam, or{" "}
-            <button
-              type="button"
-              onClick={() => go("/login")}
-              className="text-teal hover:underline"
-            >
-              start over
-            </button>
-            .
-          </div>
+        <div className="rounded-lg border border-dashed border-teal/30 bg-teal/5 px-3 py-2.5 text-xs text-muted-foreground space-y-1">
+          <p className="flex items-center gap-1.5 font-medium text-foreground">
+            <AlertCircle className="size-3.5 text-teal" /> About verification
+          </p>
+          <p>
+            Our secure six-digit verification system is being finalized.
+            Until it&apos;s available, email link verification is used.
+            After you click the verification link, refresh this page to continue.
+          </p>
+        </div>
+
+        <div className="text-center">
+          <button
+            onClick={() => go("/login")}
+            className="text-xs text-muted-foreground hover:text-foreground"
+          >
+            Back to sign in
+          </button>
         </div>
       </div>
     </AuthShell>
@@ -250,31 +185,14 @@ function SidePanel() {
   return (
     <div className="hidden lg:flex flex-col justify-between h-full p-10 text-white">
       <Logo variant="light" size="lg" />
-      <div className="space-y-8">
-        <h2 className="text-3xl font-bold leading-tight">
-          One last step<br />before you sail in.
-        </h2>
-        <div className="space-y-4">
-          <Feature icon={ShieldCheck} title="Why we ask" desc="OTP verification keeps your account safe even if your password leaks." />
-          <Feature icon={Mail} title="Email channel" desc="By default the code is emailed to the address on your account." />
-          <Feature icon={Smartphone} title="SMS backup" desc="Switch channels anytime if your inbox is out of reach." />
-        </div>
+      <div className="space-y-4">
+        <h2 className="text-2xl font-bold">Secure by design.</h2>
+        <p className="text-sm text-white/70">
+          Email verification protects your account from unauthorized access.
+          OceanSky Bank uses multi-layer security to keep your money safe.
+        </p>
       </div>
       <p className="text-xs text-white/60">© OceanSky Bank. All rights reserved.</p>
-    </div>
-  );
-}
-
-function Feature({ icon: Icon, title, desc }: { icon: LucideIcon; title: string; desc: string }) {
-  return (
-    <div className="flex gap-3">
-      <div className="grid place-items-center size-10 rounded-lg bg-white/10 ring-1 ring-white/15">
-        <Icon className="size-5" />
-      </div>
-      <div>
-        <p className="font-medium">{title}</p>
-        <p className="text-sm text-white/70">{desc}</p>
-      </div>
     </div>
   );
 }

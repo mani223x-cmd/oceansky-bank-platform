@@ -22,6 +22,7 @@ import {
 import { cn } from "@/lib/utils";
 import { useRouterStore } from "@/lib/router";
 import { useAuthStore } from "@/lib/store/auth.store";
+import { services } from "@/lib/services";
 import { useUIStore } from "@/lib/store/ui.store";
 import { initials } from "@/lib/format";
 import type { UserTier } from "@/lib/types";
@@ -103,7 +104,7 @@ function SidebarInner({ mobile }: { mobile: boolean }) {
   const go = useRouterStore((s) => s.go);
   const setSidebarOpen = useUIStore((s) => s.setSidebarOpen);
   const user = useAuthStore((s) => s.user);
-  const reset = useAuthStore((s) => s.reset);
+  const clearAuth = useAuthStore((s) => s.clearAuth);
 
   // Strip a leading "/" so "/dashboard" matches the parsed hash "dashboard".
   const normalized = path.replace(/^\//, "").trim();
@@ -127,8 +128,9 @@ function SidebarInner({ mobile }: { mobile: boolean }) {
     if (mobile) setSidebarOpen(false);
   }
 
-  function handleSignOut() {
-    reset();
+  async function handleSignOut() {
+    clearAuth();
+    await services.auth.logout();
     if (mobile) setSidebarOpen(false);
     go("/login");
   }

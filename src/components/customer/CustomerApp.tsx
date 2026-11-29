@@ -28,23 +28,26 @@ import { Campaigns } from "@/components/customer/campaigns/Campaigns";
 export function CustomerApp() {
   const { view, params, go } = useRouterStore();
   const user = useAuthStore((s) => s.user);
-  const token = useAuthStore((s) => s.token);
+  const firebaseUid = useAuthStore((s) => s.firebaseUid);
   const sidebarOpen = useUIStore((s) => s.sidebarOpen);
   const setSidebarOpen = useUIStore((s) => s.setSidebarOpen);
   const setNotifications = useNotificationStore((s) => s.setItems);
 
   useEffect(() => {
-    if (!user || !token) {
+    if (!firebaseUid) {
       go("/login");
       return;
     }
     // Refresh notifications on customer app mount
-    services.notification.listByUser(user.id).then((res) => {
-      if (res.ok && res.data) setNotifications(res.data);
-    });
-  }, [user, token, go, setNotifications]);
+    // Uses the mock db for now — will be migrated to Firestore in a subsequent phase
+    if (user) {
+      services.notification.listByUser(user.id).then((res) => {
+        if (res.ok && res.data) setNotifications(res.data);
+      });
+    }
+  }, [firebaseUid, user, go, setNotifications]);
 
-  if (!user || !token) {
+  if (!firebaseUid) {
     return null;
   }
 

@@ -64,6 +64,7 @@ const TIER_BADGE: Record<User["tier"], string> = {
 
 const ACCOUNT_TYPE_LABELS: Record<Account["accountType"], string> = {
   savings: "Savings",
+  checking: "Checking",
   current: "Current",
   fixed_deposit: "Fixed Deposit",
   domiciliary: "Domiciliary",

@@ -26,19 +26,19 @@ import { AdminLedgerHistory } from "@/components/admin/admin/LedgerHistory";
 
 export function AdminApp() {
   const { view, params, go } = useRouterStore();
-  const admin = useAuthStore((s) => s.admin);
-  const adminToken = useAuthStore((s) => s.adminToken);
+  const firebaseUid = useAuthStore((s) => s.firebaseUid);
+  const isAdmin = useAuthStore((s) => s.isAdmin);
   const sidebarOpen = useUIStore((s) => s.sidebarOpen);
   const setSidebarOpen = useUIStore((s) => s.setSidebarOpen);
 
   useEffect(() => {
-    if (!admin || !adminToken) {
+    if (!firebaseUid || !isAdmin) {
       go("/admin/login");
       return;
     }
-  }, [admin, adminToken, go]);
+  }, [firebaseUid, isAdmin, go]);
 
-  if (!admin || !adminToken) {
+  if (!firebaseUid || !isAdmin) {
     return null;
   }
 

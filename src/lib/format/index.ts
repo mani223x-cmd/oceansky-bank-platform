@@ -14,7 +14,7 @@ import { useCurrencyStore, type CurrencyCode, FX_RATES } from "@/lib/store/curre
 
 export function formatMoney(
   amount: number,
-  currency: CurrencyCode = "USD",
+  currency: string = "USD",
   opts?: Intl.NumberFormatOptions
 ): string {
   try {
@@ -43,7 +43,7 @@ export function formatMoney(
  */
 export function formatMoneyDisplay(
   amount: number,
-  sourceCurrency: CurrencyCode = "USD"
+  sourceCurrency: string = "USD"
 ): string {
   const display = useCurrencyStore.getState().currency;
   const converted = convertCurrency(amount, sourceCurrency, display);
@@ -56,15 +56,15 @@ export function formatMoneyDisplay(
  */
 export function convertCurrency(
   amount: number,
-  from: CurrencyCode,
-  to: CurrencyCode
+  from: string,
+  to: string
 ): number {
   if (from === to) return amount;
   const usdAmount = amount / FX_RATES[from];
   return usdAmount * FX_RATES[to];
 }
 
-export function formatMoneyShort(amount: number, currency: CurrencyCode = "USD"): string {
+export function formatMoneyShort(amount: number, currency: string = "USD"): string {
   const symbol = currency === "USD" ? "$" : currency === "EUR" ? "€" : currency;
   if (Math.abs(amount) >= 1_000_000) {
     return `${symbol}${(amount / 1_000_000).toFixed(2)}M`;

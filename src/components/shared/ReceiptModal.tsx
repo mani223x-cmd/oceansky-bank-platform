@@ -15,7 +15,7 @@ export interface ReceiptData {
   counterparty?: string;
   counterpartyAccount?: string;
   counterpartyBank?: string;
-  status: "success" | "pending" | "failed";
+  status: "success" | "pending" | "failed" | "reversed";
   meta?: Array<{ label: string; value: ReactNode }>;
 }
 

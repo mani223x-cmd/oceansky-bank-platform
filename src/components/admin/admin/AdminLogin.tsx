@@ -1,10 +1,9 @@
 "use client";
 import { useState } from "react";
-import { Shield, Eye, EyeOff, ArrowRight, ArrowLeft, Info } from "lucide-react";
+import { Shield, Eye, EyeOff, ArrowRight, ArrowLeft } from "lucide-react";
 import { useRouterStore } from "@/lib/router";
 import { useAuthStore } from "@/lib/store/auth.store";
 import { services } from "@/lib/services";
-import { MOCK_ADMIN_USERS } from "@/lib/mock";
 import { Logo } from "@/components/shared/Logo";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -13,13 +12,25 @@ import { Checkbox } from "@/components/ui/checkbox";
 import { Card, CardContent, CardHeader, CardFooter } from "@/components/ui/card";
 import { toast } from "@/hooks/use-toast";
 
+/**
+ * CP-16 Phase 1: Real Firebase Admin Authentication
+ *
+ * Admin login uses Firebase Auth (same as customer login), then checks the
+ * `admin: true` custom claim from the verified ID token. If the claim is
+ * not present, the user is signed out and rejected.
+ *
+ * The MOCK_ADMIN_USERS import is REMOVED. Admin identity comes ONLY from
+ * Firebase Auth + verified custom claims.
+ *
+ * Email verification is required — unverified admins cannot access the
+ * admin portal.
+ */
 export function AdminLogin() {
   const go = useRouterStore((s) => s.go);
-  const setAdmin = useAuthStore((s) => s.setAdmin);
-  const setAdminToken = useAuthStore((s) => s.setAdminToken);
+  const setIsAdmin = useAuthStore((s) => s.setIsAdmin);
 
-  const [email, setEmail] = useState("daniel.okoro@oceansky.bank");
-  const [password, setPassword] = useState("admin123");
+  const [email, setEmail] = useState("");
+  const [password, setPassword] = useState("");
   const [show, setShow] = useState(false);
   const [remember, setRemember] = useState(true);
   const [loading, setLoading] = useState(false);
@@ -32,25 +43,35 @@ export function AdminLogin() {
     }
     setLoading(true);
     try {
+      // CP-16: Real Firebase Authentication with admin claim check.
+      // services.auth.adminLogin calls signInWithEmailAndPassword, then
+      // getIdTokenResult to check the admin: true custom claim.
+      // If the claim is missing, the user is signed out and rejected.
       const res = await services.auth.adminLogin(email, password);
       if (!res.ok || !res.data) {
         toast({ title: res.error || "Sign in failed", variant: "destructive" });
         setLoading(false);
         return;
       }
-      const admin = MOCK_ADMIN_USERS.find((a) => a.id === res.data!.adminId);
-      if (!admin) {
-        toast({ title: "Admin profile not found", variant: "destructive" });
-        setLoading(false);
-        return;
+
+      // Admin claim verified — set isAdmin in the store.
+      setIsAdmin(true);
+
+      if (!res.data.emailVerified) {
+        // Admin is authenticated but NOT email-verified.
+        // Block dashboard access — verification gate.
+        toast({
+          title: "Email verification required",
+          description: "Please verify your email address to access the operations portal.",
+        });
+        go("/otp");
+      } else {
+        toast({
+          title: "Welcome back",
+          description: "Signed in to OceanSky Operations Portal.",
+        });
+        go("/admin/dashboard");
       }
-      setAdmin(admin);
-      setAdminToken(res.data.token);
-      toast({
-        title: `Welcome back, ${admin.firstName}`,
-        description: "Signed in to OceanSky Operations Portal.",
-      });
-      go("/admin/dashboard");
     } catch {
       toast({ title: "Network error", variant: "destructive" });
     }
@@ -59,7 +80,6 @@ export function AdminLogin() {
 
   return (
     <div className="min-h-screen w-full bg-ocean-gradient flex items-center justify-center p-4 sm:p-6 relative overflow-hidden">
-      {/* Decorative blurred orbs */}
       <div className="pointer-events-none absolute -top-32 -left-32 h-80 w-80 rounded-full bg-white/10 blur-3xl" />
       <div className="pointer-events-none absolute -bottom-32 -right-32 h-80 w-80 rounded-full bg-teal/20 blur-3xl" />
 
@@ -140,14 +160,6 @@ export function AdminLogin() {
           </CardContent>
 
           <CardFooter className="flex flex-col gap-3 pt-0">
-            <div className="w-full rounded-lg border border-dashed border-teal/40 bg-teal/5 px-3 py-2.5">
-              <p className="flex items-center gap-1.5 text-xs font-medium text-foreground">
-                <Info className="size-3.5 text-teal" /> Sign-in credentials
-              </p>
-              <p className="mt-1 text-xs text-muted-foreground">
-                daniel.okoro@oceansky.bank · admin123
-              </p>
-            </div>
             <button
               type="button"
               onClick={() => go("/login")}

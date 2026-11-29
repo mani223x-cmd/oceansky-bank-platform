@@ -65,6 +65,7 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 // ----------------------------------------------------------------------------
 const TYPE_META: Record<AccountType, { label: string; icon: LucideIcon }> = {
   savings: { label: "Savings", icon: PiggyBank },
+  checking: { label: "Checking", icon: Landmark },
   current: { label: "Current", icon: Landmark },
   domiciliary: { label: "Domiciliary", icon: DollarSign },
   fixed_deposit: { label: "Fixed Deposit", icon: Coins },

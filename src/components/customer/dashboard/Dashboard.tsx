@@ -258,7 +258,7 @@ export function Dashboard() {
       (t) =>
         t.direction === "in" &&
         t.status !== "failed" &&
-        isSameMonth(parseISO(t.createdAt), today, { baseDate: today })
+        isSameMonth(parseISO(t.createdAt), today)
     )
     .reduce((s, t) => s + t.amount, 0);
   const activeCards = cards.filter((c) => c.status === "active").length;

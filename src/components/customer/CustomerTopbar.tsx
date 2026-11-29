@@ -22,6 +22,7 @@ import {
 import { cn } from "@/lib/utils";
 import { useRouterStore } from "@/lib/router";
 import { useAuthStore } from "@/lib/store/auth.store";
+import { services } from "@/lib/services";
 import { useUIStore } from "@/lib/store/ui.store";
 import { useNotificationStore } from "@/lib/store/notification.store";
 import { initials } from "@/lib/format";
@@ -88,7 +89,7 @@ export function CustomerTopbar() {
   const go = useRouterStore((s) => s.go);
   const toggleSidebar = useUIStore((s) => s.toggleSidebar);
   const user = useAuthStore((s) => s.user);
-  const reset = useAuthStore((s) => s.reset);
+  const clearAuth = useAuthStore((s) => s.clearAuth);
 
   // unreadCount is a derived selector — subscribe to its computed value
   const unread = useNotificationStore((s) => s.unreadCount());
@@ -106,8 +107,9 @@ export function CustomerTopbar() {
     go(route);
   }
 
-  function handleSignOut() {
-    reset();
+  async function handleSignOut() {
+    clearAuth();
+    await services.auth.logout();
     go("/login");
   }
 

@@ -22,6 +22,7 @@ import {
 } from "lucide-react";
 import { useRouterStore } from "@/lib/router";
 import { useAuthStore } from "@/lib/store/auth.store";
+import { services } from "@/lib/services";
 import { Logo } from "@/components/shared/Logo";
 import { Avatar, AvatarFallback } from "@/components/ui/avatar";
 import { Badge } from "@/components/ui/badge";
@@ -94,15 +95,18 @@ export function AdminSidebar({ mobile = false }: { mobile?: boolean }) {
   const view = useRouterStore((s) => s.view);
   const go = useRouterStore((s) => s.go);
   const admin = useAuthStore((s) => s.admin);
-  const token = useAuthStore((s) => s.token);
-  const reset = useAuthStore((s) => s.reset);
+  const firebaseUid = useAuthStore((s) => s.firebaseUid);
+  const clearAuth = useAuthStore((s) => s.clearAuth);
+  const setIsAdmin = useAuthStore((s) => s.setIsAdmin);
 
-  const hasCustomerSession = Boolean(token);
+  const hasCustomerSession = Boolean(firebaseUid);
   const adminInitials = admin ? initials(admin.firstName, admin.lastName) : "ST";
   const roleLabel = admin ? ROLE_LABELS[admin.role] : "Staff";
 
-  function handleSignOut() {
-    reset();
+  async function handleSignOut() {
+    setIsAdmin(false);
+    clearAuth();
+    await services.auth.logout();
     go("/admin/login");
   }
 

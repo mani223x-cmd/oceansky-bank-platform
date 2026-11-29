@@ -1,6 +1,6 @@
 "use client";
 
-import { useState, useEffect, useCallback, useMemo } from "react";
+import { useState, useEffect, useRef } from "react";
 import {
   Search,
   ArrowLeftRight,
@@ -138,21 +138,31 @@ export function AdminLedgerHistory() {
     auditEntries: LedgerAuditEntry[];
   } | null>(null);
 
-  // -------------------------------------------------------------------------
-  // Load transactions
-  // -------------------------------------------------------------------------
-  const loadTransactions = useCallback(
-    async (resetPagination: boolean = false) => {
-      setLoading(true);
-      setError(null);
+  // Stale-request guard — each fetch increments this counter. If a response
+  // arrives with a stale ID (a newer fetch started before it completed), the
+  // response is discarded.
+  const fetchIdRef = useRef(0);
 
-      const currentCursor = resetPagination ? null : cursor;
-      const currentPage = resetPagination ? 1 : page;
+  // Refresh trigger — incremented by the "Try again" button to re-run the
+  // effect without changing filter values.
+  const [refreshKey, setRefreshKey] = useState(0);
 
+  // -------------------------------------------------------------------------
+  // Effect: fetch transactions when filters or refreshKey change.
+  //
+  // All setState calls happen AFTER the await boundary, which satisfies the
+  // react-hooks/set-state-in-effect rule. The loading=true state is set in
+  // the event handlers (handleSearch, handleTypeChange, etc.) BEFORE the
+  // filter state changes — event handlers are not subject to the rule.
+  // -------------------------------------------------------------------------
+  useEffect(() => {
+    const currentFetchId = ++fetchIdRef.current;
+
+    (async () => {
       const res = await services.admin.listLedgerTransactions({
-        page: currentPage,
+        page: 1,
         pageSize: PAGE_SIZE,
-        cursor: currentCursor,
+        cursor: null,
         search: searchQuery || undefined,
         type: typeFilter,
         status: statusFilter,
@@ -160,40 +170,39 @@ export function AdminLedgerHistory() {
         toDate: toDate || undefined,
       });
 
+      // Discard stale responses — a newer request has started.
+      if (currentFetchId !== fetchIdRef.current) return;
+
       if (res.ok && res.data) {
-        if (resetPagination) {
-          setTransactions(res.data.transactions);
-          setCursor(null);
-          setPage(1);
-        } else {
-          setTransactions((prev) => [...prev, ...res.data!.transactions]);
-        }
+        setTransactions(res.data.transactions);
+        setCursor(res.data.nextPageCursor);
+        setPage(1);
         setHasMore(res.data.hasMore);
-        if (res.data.nextPageCursor) {
-          setCursor(res.data.nextPageCursor);
-        }
+        setError(null);
       } else {
         setError(res.error || "Unable to load transactions.");
-        if (resetPagination) {
-          setTransactions([]);
-        }
+        setTransactions([]);
+        setCursor(null);
+        setHasMore(false);
       }
       setLoading(false);
-    },
-    [cursor, page, searchQuery, typeFilter, statusFilter, fromDate, toDate]
-  );
+    })();
 
-  // Load on mount and when filters change
-  useEffect(() => {
-    loadTransactions(true);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [searchQuery, typeFilter, statusFilter, fromDate, toDate]);
+    // Cleanup: invalidate this fetch when the effect re-runs.
+    return () => {
+      fetchIdRef.current++;
+    };
+  }, [searchQuery, typeFilter, statusFilter, fromDate, toDate, refreshKey]);
 
   // -------------------------------------------------------------------------
-  // Handlers
+  // Handlers — setLoading(true) is called in event handlers (not effects),
+  // so the react-hooks/set-state-in-effect rule does not apply.
   // -------------------------------------------------------------------------
+
   function handleSearch() {
     setSearchQuery(searchInput.trim());
+    setLoading(true);
+    setError(null);
   }
 
   function handleSearchKeyDown(e: React.KeyboardEvent<HTMLInputElement>) {
@@ -209,12 +218,68 @@ export function AdminLedgerHistory() {
     setStatusFilter("all");
     setFromDate("");
     setToDate("");
+    setLoading(true);
+    setError(null);
+  }
+
+  function handleTypeChange(value: string) {
+    setTypeFilter(value);
+    setLoading(true);
+    setError(null);
+  }
+
+  function handleStatusChange(value: string) {
+    setStatusFilter(value);
+    setLoading(true);
+    setError(null);
+  }
+
+  function handleFromDateChange(e: React.ChangeEvent<HTMLInputElement>) {
+    setFromDate(e.target.value);
+    setLoading(true);
+    setError(null);
+  }
+
+  function handleToDateChange(e: React.ChangeEvent<HTMLInputElement>) {
+    setToDate(e.target.value);
+    setLoading(true);
+    setError(null);
+  }
+
+  function handleRetry() {
+    setRefreshKey((k) => k + 1);
+    setLoading(true);
+    setError(null);
   }
 
   async function handleLoadMore() {
     if (!hasMore || loading) return;
-    setPage((p) => p + 1);
-    await loadTransactions(false);
+    setLoading(true);
+
+    const nextPage = page + 1;
+
+    const res = await services.admin.listLedgerTransactions({
+      page: nextPage,
+      pageSize: PAGE_SIZE,
+      cursor,
+      search: searchQuery || undefined,
+      type: typeFilter,
+      status: statusFilter,
+      fromDate: fromDate || undefined,
+      toDate: toDate || undefined,
+    });
+
+    if (res.ok && res.data) {
+      setTransactions((prev) => [...prev, ...res.data!.transactions]);
+      setHasMore(res.data.hasMore);
+      if (res.data.nextPageCursor) {
+        setCursor(res.data.nextPageCursor);
+      }
+      setPage(nextPage);
+    } else {
+      toast.error(res.error || "Unable to load more transactions.");
+    }
+    setLoading(false);
   }
 
   async function handleTransactionClick(txn: LedgerTransactionSummary) {
@@ -291,7 +356,7 @@ export function AdminLedgerHistory() {
           <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
             <div className="space-y-1.5">
               <Label className="text-xs text-muted-foreground">Type</Label>
-              <Select value={typeFilter} onValueChange={setTypeFilter}>
+              <Select value={typeFilter} onValueChange={handleTypeChange}>
                 <SelectTrigger className="w-full">
                   <SelectValue />
                 </SelectTrigger>
@@ -307,7 +372,7 @@ export function AdminLedgerHistory() {
 
             <div className="space-y-1.5">
               <Label className="text-xs text-muted-foreground">Status</Label>
-              <Select value={statusFilter} onValueChange={setStatusFilter}>
+              <Select value={statusFilter} onValueChange={handleStatusChange}>
                 <SelectTrigger className="w-full">
                   <SelectValue />
                 </SelectTrigger>
@@ -326,7 +391,7 @@ export function AdminLedgerHistory() {
               <Input
                 type="date"
                 value={fromDate}
-                onChange={(e) => setFromDate(e.target.value)}
+                onChange={handleFromDateChange}
                 className="w-full"
               />
             </div>
@@ -336,7 +401,7 @@ export function AdminLedgerHistory() {
               <Input
                 type="date"
                 value={toDate}
-                onChange={(e) => setToDate(e.target.value)}
+                onChange={handleToDateChange}
                 className="w-full"
               />
             </div>
@@ -366,7 +431,7 @@ export function AdminLedgerHistory() {
                 variant="outline"
                 size="sm"
                 className="mt-2"
-                onClick={() => loadTransactions(true)}
+                onClick={handleRetry}
               >
                 Try again
               </Button>

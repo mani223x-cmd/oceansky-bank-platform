@@ -174,14 +174,15 @@ export function Cards() {
 
   // ---- When management sheet opens, load transactions + seed limit drafts ----
   useEffect(() => {
-    if (!manageCardId) return;
+    const cardId = manageCardId;
+    if (!cardId) return;
     let cancelled = false;
-    async function load() {
+    async function load(id: string) {
       setTxnsLoading(true);
       setTxns([]);
       setActiveTab("channels");
       try {
-        const res = await services.card.transactions(manageCardId);
+        const res = await services.card.transactions(id);
         if (cancelled) return;
         if (res.ok && res.data) setTxns(res.data);
       } finally {
@@ -194,7 +195,7 @@ export function Cards() {
         setLimitsDirty(false);
       }
     }
-    load();
+    load(cardId);
     return () => {
       cancelled = true;
     };
@@ -332,6 +333,7 @@ export function Cards() {
       return;
     }
     // Build a synthetic card to prepend for visual feedback (mock only)
+    if (!user) return;
     const last4 = String(1000 + Math.floor(Math.random() * 9000));
     const month = String(1 + Math.floor(Math.random() * 12)).padStart(2, "0");
     const year = String(28 + Math.floor(Math.random() * 3));
@@ -781,7 +783,7 @@ export function Cards() {
       <ConfirmDialog
         open={!!confirmLock}
         onClose={() => setConfirmLock(null)}
-        onConfirm={() => confirmLock && handleToggleLock(confirmLock.id, confirmLock.lock)}
+        onConfirm={() => { if (confirmLock) handleToggleLock(confirmLock.id, confirmLock.lock); }}
         title={confirmLock?.lock ? "Lock this card?" : "Unlock this card?"}
         description={
           confirmLock?.lock
@@ -798,7 +800,7 @@ export function Cards() {
       <ConfirmDialog
         open={!!confirmFreeze}
         onClose={() => setConfirmFreeze(null)}
-        onConfirm={() => confirmFreeze && handleFreeze(confirmFreeze)}
+        onConfirm={() => { if (confirmFreeze) handleFreeze(confirmFreeze); }}
         title="Freeze this card?"
         description="Freezing blocks every transaction immediately. You will need to contact OceanSky support to unfreeze this card."
         confirmLabel="Freeze card"

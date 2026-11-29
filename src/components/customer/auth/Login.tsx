@@ -14,10 +14,8 @@ import { Eye, EyeOff, ArrowRight, ShieldCheck, Wallet, Headset } from "lucide-re
 
 export function Login() {
   const go = useRouterStore((s) => s.go);
-  const setUser = useAuthStore((s) => s.setUser);
-  const setPendingChallenge = useAuthStore((s) => s.setPendingChallenge);
-  const [email, setEmail] = useState("olivia.bennett@oceansky.bank");
-  const [password, setPassword] = useState("password123");
+  const [email, setEmail] = useState("");
+  const [password, setPassword] = useState("");
   const [show, setShow] = useState(false);
   const [remember, setRemember] = useState(true);
   const [loading, setLoading] = useState(false);
@@ -30,31 +28,34 @@ export function Login() {
     }
     setLoading(true);
     try {
+      // CP-16: Real Firebase Authentication.
+      // The password is verified by Firebase Auth — no mock, no bypass.
       const res = await services.auth.login(email, password);
       if (!res.ok || !res.data) {
         toast({ title: res.error || "Login failed", variant: "destructive" });
         setLoading(false);
         return;
       }
-      const u = await services.user.getById(res.data.userId);
-      if (!u.ok || !u.data) {
-        toast({ title: "User profile not found", variant: "destructive" });
-        setLoading(false);
-        return;
+      // Firebase Auth state listener (onAuthStateChanged in OceanSkyApp)
+      // will pick up the authenticated user automatically.
+      // Check email verification status.
+      if (!res.data.emailVerified) {
+        // User is authenticated but NOT email-verified.
+        // Route to the verification gate — NO dashboard access.
+        toast({
+          title: "Email verification required",
+          description: "Please verify your email address to access your dashboard.",
+        });
+        go("/otp");
+      } else {
+        // Authenticated AND verified — go to dashboard.
+        toast({
+          title: "Welcome back",
+          description: "You're signed in.",
+        });
+        go("/dashboard");
       }
-      setUser(u.data);
-      setPendingChallenge({
-        userId: res.data.userId,
-        otpChallengeId: res.data.otpChallengeId,
-        otpCode: res.data.otpCode,
-        destination: res.data.otpDestination,
-      });
-      toast({
-        title: "OTP sent",
-        description: `A 6-digit code was sent to ${res.data.otpDestination}.`,
-      });
-      go("/otp");
-    } catch (err) {
+    } catch {
       toast({ title: "Network error", variant: "destructive" });
     }
     setLoading(false);
@@ -121,11 +122,7 @@ export function Login() {
 
         <div className="rounded-lg bg-muted/60 px-3 py-2 text-xs text-muted-foreground text-center">
           <strong className="font-medium">Admin portal:</strong>{" "}
-          <button type="button" onClick={() => go("/admin/login")} className="text-teal font-medium hover:underline">Sign in as staff</button>
-        </div>
-
-        <div className="rounded-lg border border-dashed border-teal/30 bg-teal/5 px-3 py-2 text-xs text-muted-foreground text-center">
-          Need help? Contact support at +1 (800) 632-6275.
+          <button onClick={() => go("/admin/login")} className="text-teal hover:underline">Sign in as staff</button>
         </div>
       </div>
     </AuthShell>
