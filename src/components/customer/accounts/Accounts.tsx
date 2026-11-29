@@ -127,6 +127,7 @@ const INITIAL_FORM: NewAccountForm = {
 // ----------------------------------------------------------------------------
 export function Accounts() {
   const user = useAuthStore((s) => s.user);
+  const firebaseUid = useAuthStore((s) => s.firebaseUid);
   const go = useRouterStore((s) => s.go);
 
   const [loading, setLoading] = useState(true);
@@ -139,12 +140,16 @@ export function Accounts() {
   useEffect(() => {
     let cancelled = false;
     async function load() {
-      if (!user) {
+      if (!firebaseUid) {
         setLoading(false);
         return;
       }
       setLoading(true);
-      const res = await services.account.listByUser(user.id);
+      // CP-16 Phase 2: Try Worker-backed account data first, fall back to mock.
+      let res = await services.account.listAccountsViaWorker();
+      if (!res.ok && user) {
+        res = await services.account.listByUser(user.id);
+      }
       if (cancelled) return;
       if (res.ok && res.data) {
         setAccounts(res.data);
@@ -162,7 +167,7 @@ export function Accounts() {
     return () => {
       cancelled = true;
     };
-  }, [user]);
+  }, [user, firebaseUid]);
 
   // --- Summary stats ---
   const summary = useMemo(() => {

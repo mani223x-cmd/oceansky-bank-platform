@@ -183,6 +183,7 @@ function DashboardSkeleton() {
 export function Dashboard() {
   const go = useRouterStore((s) => s.go);
   const user = useAuthStore((s) => s.user);
+  const firebaseUid = useAuthStore((s) => s.firebaseUid);
 
   const [loading, setLoading] = useState(true);
   const [data, setData] = useState<DashboardData | null>(null);
@@ -190,18 +191,27 @@ export function Dashboard() {
   useEffect(() => {
     let cancelled = false;
     async function load() {
-      if (!user) {
+      if (!firebaseUid) {
         setLoading(false);
         return;
       }
       setLoading(true);
       try {
-        const [accountsRes, txnsRes, cardsRes, campaignsRes] = await Promise.all([
-          services.account.listByUser(user.id),
-          services.transaction.listByUser(user.id),
-          services.card.listByUser(user.id),
-          services.campaign.listForUser(user.tier),
+        // CP-16 Phase 2: Try Worker-backed account data first, fall back to mock.
+        let accountsRes = await services.account.listAccountsViaWorker();
+        if (!accountsRes.ok) {
+          // Worker not configured or not reachable — fall back to mock.
+          if (user) {
+            accountsRes = await services.account.listByUser(user.id);
+          }
+        }
+
+        const [txnsRes, cardsRes, campaignsRes] = await Promise.all([
+          user ? services.transaction.listByUser(user.id) : Promise.resolve({ ok: false as const, error: "No user" }),
+          user ? services.card.listByUser(user.id) : Promise.resolve({ ok: false as const, error: "No user" }),
+          user ? services.campaign.listForUser(user.tier) : Promise.resolve({ ok: false as const, error: "No user" }),
         ]);
+
         if (cancelled) return;
         if (!accountsRes.ok || !txnsRes.ok || !cardsRes.ok || !campaignsRes.ok) {
           toast({
@@ -231,7 +241,7 @@ export function Dashboard() {
     return () => {
       cancelled = true;
     };
-  }, [user]);
+  }, [firebaseUid, user]);
 
   // Always derive from `data ?? EMPTY_DATA` so hooks below run in the
   // same order on every render, even before data has loaded.

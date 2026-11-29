@@ -320,9 +320,48 @@ export const userService = {
 // ----------------------------------------------------------------------------
 // ACCOUNTS SERVICE
 // ----------------------------------------------------------------------------
+// CP-16 Phase 2: listAccountsViaWorker calls the Cloudflare Worker
+// GET /api/customer/accounts endpoint. The Worker uses the verified Firebase
+// UID for ownership — no client-supplied customer ID is used.
+// listByUser remains as a mock fallback for development without the Worker.
+// ----------------------------------------------------------------------------
 export const accountService = {
   async listByUser(userId: string): Promise<ServiceResult<Account[]>> {
     return delay(ok(db.accounts.filter((a) => a.userId === userId)));
+  },
+  async listAccountsViaWorker(): Promise<ServiceResult<Account[]>> {
+    const workerUrl = process.env.NEXT_PUBLIC_WORKER_URL;
+    if (!workerUrl) {
+      return err(
+        "The secure processing service is not configured.",
+        "SERVICE_NOT_CONFIGURED"
+      );
+    }
+
+    const authToken = await getAuthToken();
+    if (!authToken) {
+      return err(
+        "Authentication is required to view accounts.",
+        "AUTH_NOT_READY"
+      );
+    }
+
+    try {
+      const res = await fetch(`${workerUrl}/api/customer/accounts`, {
+        method: "GET",
+        headers: {
+          Authorization: `Bearer ${authToken}`,
+        },
+      });
+
+      const result = await res.json();
+      return result as ServiceResult<Account[]>;
+    } catch {
+      return err(
+        "Unable to reach the secure processing service.",
+        "NETWORK_ERROR"
+      );
+    }
   },
   async getById(id: string): Promise<ServiceResult<Account>> {
     const acc = db.accounts.find((a) => a.id === id);

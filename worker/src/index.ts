@@ -47,6 +47,7 @@ import { handleVerify } from "./routes/verify";
 import { handleCreditAccount } from "./routes/credit-account";
 import { handleDebitAccount } from "./routes/debit-account";
 import { handleCustomerAccounts } from "./routes/customer-accounts";
+import { handleCustomerAccountsList } from "./routes/customer-accounts-list";
 import { handleListTransactions, handleTransactionDetail } from "./routes/transactions";
 
 // Exact-match routes — "METHOD /path" → handler.
@@ -56,6 +57,7 @@ const EXACT_ROUTES: Record<string, (request: Request, env: Env) => Promise<Respo
   "POST /api/admin/credit-account": handleCreditAccount,
   "POST /api/admin/debit-account": handleDebitAccount,
   "GET /api/admin/transactions": handleListTransactions,
+  "GET /api/customer/accounts": handleCustomerAccountsList,
 };
 
 // Pattern routes — for paths with parameters (e.g., /api/admin/customers/:customerId/accounts).
