@@ -107,10 +107,12 @@ export function Register() {
 
       // The onAuthStateChanged listener in OceanSkyApp picks up the new
       // Firebase user automatically. The user is NOT email-verified, so
-      // they are routed to the verification gate.
+      // they are routed to the verification gate. The register() service
+      // method has already triggered the Worker to send the six-digit OTP
+      // email via Resend.
       toast({
-        title: "Account created — verify your email",
-        description: "A verification link has been sent to your email address. Please verify to access your dashboard.",
+        title: "Account created — check your email",
+        description: "We sent a six-digit verification code to your email. Enter it on the next screen to activate your account.",
       });
       go("/otp");
     } catch {

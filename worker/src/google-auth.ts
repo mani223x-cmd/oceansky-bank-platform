@@ -22,6 +22,10 @@ import { SignJWT, importPKCS8, type KeyLike } from "jose";
 
 const TOKEN_ENDPOINT = "https://oauth2.googleapis.com/token";
 const FIRESTORE_SCOPE = "https://www.googleapis.com/auth/datastore";
+// Firebase scope — required for Identity Toolkit operations (mark email
+// verified, generate password reset link with returnOobLink). The Firestore
+// scope alone is NOT sufficient for those calls.
+const FIREBASE_SCOPE = "https://www.googleapis.com/auth/firebase";
 const TOKEN_TTL_SECONDS = 3600; // 1 hour
 
 // Refresh the token 5 minutes before it expires.
@@ -32,13 +36,14 @@ interface CachedAccessToken {
   expiresAt: number;
 }
 
-let cachedToken: CachedAccessToken | null = null;
+// Per-scope token cache. Different scopes require different access tokens.
+const tokenCache = new Map<string, CachedAccessToken>();
 
 // Cache the imported private key so we don't re-import it on every request.
 let cachedKey: KeyLike | null = null;
 
 /**
- * Returns the Firestore REST API access token.
+ * Returns the Firestore REST API access token (scope: datastore).
  * Mints a new token if none is cached or the cached token is near expiry.
  *
  * @param clientEmail The service account email (from Worker secrets).
@@ -48,17 +53,41 @@ export async function getAccessToken(
   clientEmail: string,
   privateKeyPem: string
 ): Promise<string> {
-  const now = Date.now();
+  return getTokenForScope(clientEmail, privateKeyPem, FIRESTORE_SCOPE);
+}
 
-  if (cachedToken && cachedToken.expiresAt > now + REFRESH_BUFFER_MS) {
-    return cachedToken.token;
+/**
+ * Returns an access token with the Firebase Management scope. Required for
+ * Identity Toolkit privileged operations (mark emailVerified, generate
+ * password-reset link via returnOobLink). Same JWT-bearer flow, different
+ * scope, cached separately.
+ */
+export async function getFirebaseAccessToken(
+  clientEmail: string,
+  privateKeyPem: string
+): Promise<string> {
+  return getTokenForScope(clientEmail, privateKeyPem, FIREBASE_SCOPE);
+}
+
+/**
+ * Core token getter — caches one token per scope string.
+ */
+async function getTokenForScope(
+  clientEmail: string,
+  privateKeyPem: string,
+  scope: string
+): Promise<string> {
+  const now = Date.now();
+  const cached = tokenCache.get(scope);
+  if (cached && cached.expiresAt > now + REFRESH_BUFFER_MS) {
+    return cached.token;
   }
 
-  const token = await mintAccessToken(clientEmail, privateKeyPem);
-  cachedToken = {
+  const token = await mintAccessToken(clientEmail, privateKeyPem, scope);
+  tokenCache.set(scope, {
     token,
     expiresAt: now + TOKEN_TTL_SECONDS * 1000,
-  };
+  });
   return token;
 }
 
@@ -67,7 +96,8 @@ export async function getAccessToken(
  */
 async function mintAccessToken(
   clientEmail: string,
-  privateKeyPem: string
+  privateKeyPem: string,
+  scope: string
 ): Promise<string> {
   // Import the private key (cached for performance).
   if (!cachedKey) {
@@ -79,7 +109,7 @@ async function mintAccessToken(
 
   // Create the JWT assertion. In jose v5, the payload is passed to the constructor.
   const now = Math.floor(Date.now() / 1000);
-  const assertion = await new SignJWT({ scope: FIRESTORE_SCOPE })
+  const assertion = await new SignJWT({ scope })
     .setProtectedHeader({ alg: "RS256", typ: "JWT" })
     .setIssuer(clientEmail)
     .setSubject(clientEmail)
@@ -116,9 +146,9 @@ async function mintAccessToken(
 }
 
 /**
- * Clears the cached token and key. Useful for tests.
+ * Clears the cached tokens and key. Useful for tests.
  */
 export function clearAuthCache(): void {
-  cachedToken = null;
+  tokenCache.clear();
   cachedKey = null;
 }

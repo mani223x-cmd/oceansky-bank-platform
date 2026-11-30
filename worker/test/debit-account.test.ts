@@ -680,8 +680,12 @@ describe("handleDebitAccount — auth gating", () => {
     const mockEnv = {
       ALLOWED_ORIGIN: "https://oceansky.vercel.app",
       FIREBASE_PROJECT_ID: "test-project",
+      APP_URL: "https://oceansky.vercel.app",
+      RESEND_FROM_EMAIL: "onboarding@resend.dev",
       FIREBASE_CLIENT_EMAIL: "test@test.iam.gserviceaccount.com",
       FIREBASE_PRIVATE_KEY: "mock-key",
+      RESEND_API_KEY: "mock-resend-key",
+      OTP_HASH_SECRET: "mock-otp-secret",
     };
 
     const response = await handleDebitAccount(request, mockEnv);

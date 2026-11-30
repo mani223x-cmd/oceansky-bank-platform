@@ -49,6 +49,9 @@ import { handleDebitAccount } from "./routes/debit-account";
 import { handleCustomerAccounts } from "./routes/customer-accounts";
 import { handleCustomerAccountsList } from "./routes/customer-accounts-list";
 import { handleListTransactions, handleTransactionDetail } from "./routes/transactions";
+import { handleSendVerificationOtp } from "./routes/send-verification-otp";
+import { handleVerifyOtp } from "./routes/verify-otp";
+import { handleRequestPasswordReset } from "./routes/request-password-reset";
 
 // Exact-match routes — "METHOD /path" → handler.
 const EXACT_ROUTES: Record<string, (request: Request, env: Env) => Promise<Response>> = {
@@ -58,6 +61,10 @@ const EXACT_ROUTES: Record<string, (request: Request, env: Env) => Promise<Respo
   "POST /api/admin/debit-account": handleDebitAccount,
   "GET /api/admin/transactions": handleListTransactions,
   "GET /api/customer/accounts": handleCustomerAccountsList,
+  // Auth infrastructure upgrade (Resend + six-digit OTP):
+  "POST /api/auth/send-verification-otp": handleSendVerificationOtp,
+  "POST /api/auth/verify-otp": handleVerifyOtp,
+  "POST /api/auth/request-password-reset": handleRequestPasswordReset,
 };
 
 // Pattern routes — for paths with parameters (e.g., /api/admin/customers/:customerId/accounts).

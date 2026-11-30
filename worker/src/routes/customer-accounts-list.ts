@@ -27,11 +27,11 @@
 //   500 { ok: false, error, code: "FIRESTORE_ERROR" | "INTERNAL_ERROR" }
 // ============================================================================
 
-import type { Env, VerifiedToken } from "../types";
+import type { Env } from "../types";
 import { ErrorCode } from "../types";
 import { ok, fail } from "../response";
-import { verifyFirebaseToken, extractBearerToken } from "../firebase-verify";
 import { FirestoreClient } from "../firestore-rest";
+import { verifyCustomer as verifyCustomerShared } from "../customer-auth";
 
 // ---------------------------------------------------------------------------
 // Response type — the account summary returned to the frontend.
@@ -51,35 +51,11 @@ interface CustomerAccount {
 
 // ---------------------------------------------------------------------------
 // Customer auth helper — verifies Firebase ID token WITHOUT requiring admin.
-// This is the customer equivalent of verifyAdmin in credit-account.ts.
-// Any authenticated Firebase user (not just admins) can call this.
+// The canonical implementation now lives in customer-auth.ts (shared by the
+// new auth-infrastructure routes). We re-export it from here so existing
+// tests that import { verifyCustomer } from this module keep working.
 // ---------------------------------------------------------------------------
-
-async function verifyCustomer(
-  request: Request,
-  env: Env
-): Promise<{ token: VerifiedToken } | { response: Response }> {
-  const authHeader = request.headers.get("Authorization");
-  const token = extractBearerToken(authHeader);
-
-  if (!token) {
-    return {
-      response: fail("Authentication required.", ErrorCode.AUTH_NO_TOKEN, 401, env.ALLOWED_ORIGIN),
-    };
-  }
-
-  const verified = await verifyFirebaseToken(token, env.FIREBASE_PROJECT_ID);
-  if (!verified) {
-    return {
-      response: fail("Invalid or expired authentication token.", ErrorCode.AUTH_INVALID_TOKEN, 401, env.ALLOWED_ORIGIN),
-    };
-  }
-
-  return { token: verified };
-}
-
-// Export verifyCustomer for reuse by future customer routes.
-export { verifyCustomer };
+export { verifyCustomerShared as verifyCustomer };
 
 // ---------------------------------------------------------------------------
 // Main handler
@@ -90,7 +66,7 @@ export async function handleCustomerAccountsList(
   env: Env
 ): Promise<Response> {
   // 1. Verify customer authentication (any Firebase user, no admin required).
-  const authResult = await verifyCustomer(request, env);
+  const authResult = await verifyCustomerShared(request, env);
   if ("response" in authResult) return authResult.response;
   const { token } = authResult;
 

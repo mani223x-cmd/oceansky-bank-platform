@@ -19,9 +19,9 @@ import {
   signInWithEmailAndPassword,
   createUserWithEmailAndPassword,
   signOut as firebaseSignOut,
-  sendPasswordResetEmail,
-  sendEmailVerification,
   getIdTokenResult,
+  reload as firebaseReload,
+  getIdToken as firebaseGetIdToken,
 } from "firebase/auth";
 import {
   MOCK_ACCOUNTS,
@@ -117,16 +117,37 @@ function err<T>(error: string, code?: string): ServiceResult<T> {
 }
 
 // ----------------------------------------------------------------------------
-// AUTH SERVICE (CP-16 Phase 1 — Real Firebase Authentication)
+// AUTH SERVICE (Auth Infrastructure Upgrade — Resend + six-digit OTP)
 // ----------------------------------------------------------------------------
-// Uses the Firebase client SDK for email/password authentication.
-// No mock tokens. No fake OTP. Passwords are verified by Firebase Auth.
+// Uses the Firebase client SDK for email/password authentication ONLY.
+// Email verification and password-reset delivery are handled by the
+// Cloudflare Worker, which:
+//   - generates cryptographically secure six-digit OTPs,
+//   - stores HMAC-hashed OTP challenges in Firestore (atomic, single-use),
+//   - delivers OceanSky-branded emails via Resend,
+//   - marks Firebase emailVerified=true via Identity Toolkit after OTP success.
+//
+// The frontend NEVER independently declares an account verified. The Worker
+// is the authority: verifyOtp() only returns success after the Worker has
+// BOTH validated the OTP AND updated Firebase's emailVerified flag. The
+// frontend then reloads the Firebase user + force-refreshes the ID token so
+// onAuthStateChanged fires with emailVerified=true.
 //
 // VERIFICATION GATE:
-//   After login, the user's emailVerified flag is checked.
-//   Unverified users are blocked from the dashboard.
-//   The 6-digit OTP system will be implemented in a subsequent phase.
+//   Dashboard access requires emailVerified === true (enforced in OceanSkyApp).
+//   Unverified users are routed to the OTP screen. Refresh / direct URL
+//   navigation cannot bypass the gate — it is derived from Firebase state.
 // ----------------------------------------------------------------------------
+
+interface SendOtpResult {
+  sent: boolean;
+  cooldownSeconds?: number;
+}
+
+interface VerifyOtpSuccess {
+  verified: boolean;
+}
+
 export const authService = {
   async login(email: string, password: string): Promise<ServiceResult<{ userId: string; emailVerified: boolean }>> {
     try {
@@ -150,11 +171,94 @@ export const authService = {
     }
   },
 
-  async verifyOtp(_challenge: { userId: string; otpCode: string }): Promise<ServiceResult<{ userId: string; verified: boolean }>> {
-    // CP-16: The fake OTP acceptance is REMOVED.
-    // The 6-digit OTP system is not yet implemented.
-    // This method always returns an error — verification is not available.
-    return err("Email verification is required but the verification system is not yet available.", "OTP_NOT_IMPLEMENTED");
+  /**
+   * Sends (or resends) a six-digit verification OTP to the authenticated
+   * user's email via the Worker + Resend. The 60-second resend cooldown is
+   * enforced server-side. Returns cooldownSeconds when a recent send is still
+   * active so the UI can display a countdown.
+   */
+  async sendVerificationEmail(): Promise<ServiceResult<SendOtpResult>> {
+    return this.requestVerificationOtp();
+  },
+
+  /** Alias for sendVerificationEmail — same Worker endpoint. */
+  async requestVerificationOtp(): Promise<ServiceResult<SendOtpResult>> {
+    const workerUrl = process.env.NEXT_PUBLIC_WORKER_URL;
+    if (!workerUrl) {
+      return err("The secure verification service is not configured.", "SERVICE_NOT_CONFIGURED");
+    }
+    const authToken = await getAuthToken();
+    if (!authToken) {
+      return err("You must be signed in to request a verification code.", "AUTH_NOT_SIGNED_IN");
+    }
+    try {
+      const res = await fetch(`${workerUrl}/api/auth/send-verification-otp`, {
+        method: "POST",
+        headers: {
+          Authorization: `Bearer ${authToken}`,
+          "Content-Type": "application/json",
+        },
+      });
+      const result = (await res.json()) as ServiceResult<SendOtpResult>;
+      return result;
+    } catch {
+      return err("Unable to reach the verification service.", "NETWORK_ERROR");
+    }
+  },
+
+  /** Alias for resend — same Worker endpoint (cooldown enforced server-side). */
+  async resendVerificationOtp(): Promise<ServiceResult<SendOtpResult>> {
+    return this.requestVerificationOtp();
+  },
+
+  /**
+   * Verifies a six-digit OTP submitted by the authenticated user. The Worker
+   * validates the OTP AND marks the Firebase user's email as verified. On
+   * success, the frontend reloads the Firebase user + force-refreshes the ID
+   * token so onAuthStateChanged fires with emailVerified=true and the auth
+   * store syncs.
+   *
+   * The frontend NEVER declares the account verified independently.
+   */
+  async verifyOtp(payload: { userId: string; otpCode: string }): Promise<ServiceResult<{ userId: string; verified: boolean }>> {
+    const workerUrl = process.env.NEXT_PUBLIC_WORKER_URL;
+    if (!workerUrl) {
+      return err("The secure verification service is not configured.", "SERVICE_NOT_CONFIGURED");
+    }
+    const authToken = await getAuthToken();
+    if (!authToken) {
+      return err("You must be signed in to verify a code.", "AUTH_NOT_SIGNED_IN");
+    }
+    try {
+      const res = await fetch(`${workerUrl}/api/auth/verify-otp`, {
+        method: "POST",
+        headers: {
+          Authorization: `Bearer ${authToken}`,
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({ otp: payload.otpCode.trim() }),
+      });
+      const result = (await res.json()) as ServiceResult<VerifyOtpSuccess>;
+      if (!result.ok || !result.data?.verified) {
+        return err(result.error || "Verification failed.", result.code);
+      }
+      // The Worker has updated Firebase's emailVerified flag. Reload the
+      // Firebase user + force-refresh the ID token so onAuthStateChanged
+      // fires with the updated emailVerified=true. The auth store will sync.
+      try {
+        const user = auth.currentUser;
+        if (user) {
+          await firebaseReload(user);
+          await firebaseGetIdToken(user, true);
+        }
+      } catch {
+        // Non-fatal — the Worker already set emailVerified. The next
+        // onAuthStateChanged fire (or a manual refresh) will pick it up.
+      }
+      return ok({ userId: payload.userId, verified: true });
+    } catch {
+      return err("Unable to reach the verification service.", "NETWORK_ERROR");
+    }
   },
 
   async register(payload: {
@@ -166,14 +270,6 @@ export const authService = {
   }): Promise<ServiceResult<{ userId: string; emailVerified: boolean }>> {
     try {
       const cred = await createUserWithEmailAndPassword(auth, payload.email.trim(), payload.password);
-      // Send Firebase email verification link.
-      // This serves as the interim verification mechanism until the
-      // 6-digit OTP system is implemented.
-      try {
-        await sendEmailVerification(cred.user);
-      } catch {
-        // Non-fatal — the user can request a resend from the verification screen.
-      }
       // Store the customer profile in the mock db (will be migrated to Firestore
       // in a subsequent phase). The Firebase UID is the source of truth.
       const newUser: User = {
@@ -203,6 +299,16 @@ export const authService = {
         interestRatePct: 4.0,
       };
       db.accounts.push(account);
+
+      // Trigger the OceanSky-branded OTP email via the Worker + Resend.
+      // The user is NOT email-verified until they enter the OTP. Non-fatal
+      // if the send fails — the OTP screen offers a resend.
+      try {
+        await this.requestVerificationOtp();
+      } catch {
+        // surfaced on the OTP screen via resend
+      }
+
       return ok({
         userId: cred.user.uid,
         emailVerified: false, // New users are never verified immediately
@@ -219,24 +325,34 @@ export const authService = {
     }
   },
 
+  /**
+   * Requests a password-reset email. The Worker generates a legitimate
+   * Firebase password-reset action link via Identity Toolkit (returnOobLink)
+   * and delivers it via Resend in an OceanSky-branded template. The Worker
+   * ALWAYS returns generic success so account enumeration is impossible.
+   */
   async forgotPassword(email: string): Promise<ServiceResult<{ sent: boolean; destination: string }>> {
+    const workerUrl = process.env.NEXT_PUBLIC_WORKER_URL;
+    if (!workerUrl) {
+      return err("The secure verification service is not configured.", "SERVICE_NOT_CONFIGURED");
+    }
     const dest = email.replace(/^(.{2}).*(@.*)$/, "$1•••$2");
     try {
-      // CP-16 Auth UX: Use handleCodeInApp so the reset link opens
-      // the OceanSky Bank app (not a generic Firebase page).
-      // The link will have ?mode=resetPassword&oobCode=xxx query params
-      // that ResetPassword.tsx detects and processes in-app.
-      // The URL must be the clean app origin (no hash fragment).
-      const appUrl = process.env.NEXT_PUBLIC_APP_URL
-        || (typeof window !== "undefined" ? window.location.origin : "https://oceansky.bank");
-      const actionCodeSettings = {
-        url: appUrl,
-        handleCodeInApp: true,
-      };
-      await sendPasswordResetEmail(auth, email.trim(), actionCodeSettings);
-      return ok({ sent: true, destination: dest });
+      const res = await fetch(`${workerUrl}/api/auth/request-password-reset`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ email: email.trim().toLowerCase() }),
+      });
+      const result = (await res.json()) as ServiceResult<{ sent: boolean; destination: string }>;
+      // The Worker always returns ok=true with a destination (enumeration-safe).
+      // If the Worker returned an error (rare — only on misconfig), fall back to
+      // the generic success shape so the caller never learns whether the account exists.
+      if (result.ok && result.data) {
+        return ok({ sent: true, destination: result.data.destination || dest });
+      }
+      return ok({ sent: false, destination: dest });
     } catch {
-      // Don't leak whether the email exists.
+      // Network error — don't leak. Return generic success shape.
       return ok({ sent: false, destination: dest });
     }
   },
@@ -263,30 +379,6 @@ export const authService = {
         return err("Invalid email or password.", "AUTH_INVALID_CREDENTIALS");
       }
       return err("Sign in failed. Please try again.", "AUTH_FAILED");
-    }
-  },
-
-  async sendVerificationEmail(): Promise<ServiceResult<{ ok: true }>> {
-    const user = auth.currentUser;
-    if (!user) {
-      return err("You must be signed in to send a verification email.", "AUTH_NOT_SIGNED_IN");
-    }
-    try {
-      // CP-16 Auth UX: Use handleCodeInApp so the verification link opens
-      // the OceanSky Bank app (not a generic Firebase page).
-      // The link will have ?mode=verifyEmail&oobCode=xxx query params
-      // that VerifyEmail.tsx detects and processes in-app.
-      // The URL must be the clean app origin (no hash fragment).
-      const appUrl = process.env.NEXT_PUBLIC_APP_URL
-        || (typeof window !== "undefined" ? window.location.origin : "https://oceansky.bank");
-      const actionCodeSettings = {
-        url: appUrl,
-        handleCodeInApp: true,
-      };
-      await sendEmailVerification(user, actionCodeSettings);
-      return ok({ ok: true as const });
-    } catch {
-      return err("Unable to send verification email. Please try again later.", "AUTH_VERIFICATION_SEND_FAILED");
     }
   },
 

@@ -11,6 +11,16 @@ compatibility_flags = ["nodejs_compat"]
 [vars]
 ALLOWED_ORIGIN = "http://localhost:3000"
 FIREBASE_PROJECT_ID = "your-firebase-project-id"
+# OceanSky app origin — used as the continueUrl Firebase bakes into password-
+# reset links so they redirect back into the app's ResetPassword page.
+# Local dev: http://localhost:3000
+# Production: https://oceansky-bank-platform.vercel.app/
+APP_URL = "http://localhost:3000"
+# Resend sender address. Defaults to onboarding@resend.dev (Resend's testing
+# sender — can only deliver to the Resend account owner's email on the free
+# tier). Switch to a verified OceanSky domain (e.g. no-reply@oceanskybank.com)
+# AFTER verifying the domain in the Resend dashboard.
+RESEND_FROM_EMAIL = "onboarding@resend.dev"
 
 # ----------------------------------------------------------------------------
 # Secrets — DO NOT put secret values in this file.
@@ -18,13 +28,22 @@ FIREBASE_PROJECT_ID = "your-firebase-project-id"
 #
 #   wrangler secret put FIREBASE_CLIENT_EMAIL
 #   wrangler secret put FIREBASE_PRIVATE_KEY
+#   wrangler secret put RESEND_API_KEY          # from https://resend.com/api-keys
+#   wrangler secret put OTP_HASH_SECRET         # openssl rand -base64 48
 #
 # For local development, create a .dev.vars file (gitignored) with:
 #   FIREBASE_CLIENT_EMAIL = "firebase-adminsdk-xxxxx@your-project.iam.gserviceaccount.com"
-#   FIREBASE_PRIVATE_KEY = "-----BEGIN PRIVATE KEY-----\n...\n-----END PRIVATE KEY-----\n"
+#   FIREBASE_PRIVATE_KEY = "<paste the full PEM, \\n escapes and all>"
+#   RESEND_API_KEY = "re_xxxxxxxxxxxxxx"
+#   OTP_HASH_SECRET = "<output of: openssl rand -base64 48>"
 #
 # The service account JSON is downloaded from:
 #   Firebase Console → Project Settings → Service Accounts → Generate new private key
+#
+# RESEND_API_KEY: create a key with "Sending access" at https://resend.com/api-keys.
+# OTP_HASH_SECRET: a high-entropy random string used to HMAC-hash OTP codes before
+#   storage. NEVER log it, NEVER expose it to the frontend. Rotate by generating
+#   a new secret AND deleting the bank/data/otp-challenges collection.
 # ----------------------------------------------------------------------------
 
 # ----------------------------------------------------------------------------

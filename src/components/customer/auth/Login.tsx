@@ -44,7 +44,7 @@ export function Login() {
         // Route to the verification gate — NO dashboard access.
         toast({
           title: "Email verification required",
-          description: "Please verify your email address to access your dashboard.",
+          description: "We'll send a six-digit code to your email to verify your account.",
         });
         go("/otp");
       } else {

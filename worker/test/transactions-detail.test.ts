@@ -55,8 +55,12 @@ describe("handleTransactionDetail — auth gating", () => {
     const mockEnv = {
       ALLOWED_ORIGIN: "https://oceansky.vercel.app",
       FIREBASE_PROJECT_ID: "test-project",
+      APP_URL: "https://oceansky.vercel.app",
+      RESEND_FROM_EMAIL: "onboarding@resend.dev",
       FIREBASE_CLIENT_EMAIL: "test@test.iam.gserviceaccount.com",
       FIREBASE_PRIVATE_KEY: "mock-key",
+      RESEND_API_KEY: "mock-resend-key",
+      OTP_HASH_SECRET: "mock-otp-secret",
     };
 
     // The handler calls verifyAdmin which calls verifyFirebaseToken.
@@ -80,8 +84,12 @@ describe("handleTransactionDetail — auth gating", () => {
     const mockEnv = {
       ALLOWED_ORIGIN: "https://oceansky.vercel.app",
       FIREBASE_PROJECT_ID: "test-project",
+      APP_URL: "https://oceansky.vercel.app",
+      RESEND_FROM_EMAIL: "onboarding@resend.dev",
       FIREBASE_CLIENT_EMAIL: "test@test.iam.gserviceaccount.com",
       FIREBASE_PRIVATE_KEY: "mock-key",
+      RESEND_API_KEY: "mock-resend-key",
+      OTP_HASH_SECRET: "mock-otp-secret",
     };
 
     // Auth check runs first → returns 401 (no token).
@@ -100,8 +108,12 @@ describe("handleListTransactions — auth gating", () => {
     const mockEnv = {
       ALLOWED_ORIGIN: "https://oceansky.vercel.app",
       FIREBASE_PROJECT_ID: "test-project",
+      APP_URL: "https://oceansky.vercel.app",
+      RESEND_FROM_EMAIL: "onboarding@resend.dev",
       FIREBASE_CLIENT_EMAIL: "test@test.iam.gserviceaccount.com",
       FIREBASE_PRIVATE_KEY: "mock-key",
+      RESEND_API_KEY: "mock-resend-key",
+      OTP_HASH_SECRET: "mock-otp-secret",
     };
 
     const response = await handleListTransactions(request, mockEnv);
@@ -121,8 +133,12 @@ describe("handleListTransactions — auth gating", () => {
     const mockEnv = {
       ALLOWED_ORIGIN: "https://oceansky.vercel.app",
       FIREBASE_PROJECT_ID: "test-project",
+      APP_URL: "https://oceansky.vercel.app",
+      RESEND_FROM_EMAIL: "onboarding@resend.dev",
       FIREBASE_CLIENT_EMAIL: "test@test.iam.gserviceaccount.com",
       FIREBASE_PRIVATE_KEY: "mock-key",
+      RESEND_API_KEY: "mock-resend-key",
+      OTP_HASH_SECRET: "mock-otp-secret",
     };
 
     const response = await handleListTransactions(request, mockEnv);

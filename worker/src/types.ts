@@ -11,10 +11,22 @@ export interface Env {
   // Non-secret (from wrangler.toml [vars])
   ALLOWED_ORIGIN: string;
   FIREBASE_PROJECT_ID: string;
+  // The OceanSky app origin — used as the continueUrl for Firebase password
+  // reset links so they redirect back into the app's ResetPassword page.
+  // For local dev: http://localhost:3000 ; for prod: https://oceansky-bank-platform.vercel.app/
+  APP_URL: string;
+  // Resend sender address. Defaults to onboarding@resend.dev (Resend testing
+  // sender) when empty. Switch to a verified OceanSky domain later.
+  RESEND_FROM_EMAIL: string;
 
   // Secrets (set via `wrangler secret put`)
   FIREBASE_CLIENT_EMAIL: string;
   FIREBASE_PRIVATE_KEY: string;
+  // Resend API key — never logged, never exposed to the frontend.
+  RESEND_API_KEY: string;
+  // High-entropy server secret used to HMAC-hash OTP codes before storage.
+  // Never logged, never exposed to the frontend.
+  OTP_HASH_SECRET: string;
 
   // Optional KV namespace for caching Firebase public keys
   FIREBASE_CERTS_CACHE?: KVNamespace;
@@ -100,6 +112,19 @@ export const ErrorCode = {
   INVALID_QUERY_PARAM: "INVALID_QUERY_PARAM",
   INVALID_PAGINATION: "INVALID_PAGINATION",
   INVALID_DATE_RANGE: "INVALID_DATE_RANGE",
+  // Auth infrastructure upgrade (Resend + OTP)
+  OTP_NOT_CONFIGURED: "OTP_NOT_CONFIGURED",
+  OTP_COOLDOWN: "OTP_COOLDOWN",
+  OTP_EXPIRED: "OTP_EXPIRED",
+  OTP_INVALID: "OTP_INVALID",
+  OTP_LOCKED: "OTP_LOCKED",
+  OTP_NO_ACTIVE: "OTP_NO_ACTIVE",
+  OTP_NOT_SENT: "OTP_NOT_SENT",
+  RATE_LIMITED: "RATE_LIMITED",
+  EMAIL_SEND_FAILED: "EMAIL_SEND_FAILED",
+  RESET_LINK_FAILED: "RESET_LINK_FAILED",
+  INVALID_EMAIL: "INVALID_EMAIL",
+  FIREBASE_ADMIN_FAILED: "FIREBASE_ADMIN_FAILED",
 } as const;
 
 export type ErrorCode = typeof ErrorCode[keyof typeof ErrorCode];

@@ -1,0 +1,183 @@
+// ============================================================================
+// Route: POST /api/auth/send-verification-otp
+// ----------------------------------------------------------------------------
+// Issues a new six-digit email-verification OTP for the authenticated customer
+// and delivers it via Resend inside an OceanSky-branded email.
+//
+// This endpoint handles BOTH the initial "send" (right after registration) and
+// the "resend" (when the user clicks Resend on the OTP screen). The 60-second
+// cooldown is enforced server-side inside the challenge-store transaction, so
+// a new OTP is only issued if the previous send is older than the cooldown.
+//
+// AUTHORIZATION:
+//   - Authorization: Bearer <Firebase ID token> (required).
+//   - The UID and email are derived from the VERIFIED token. The client CANNOT
+//     supply a UID or email.
+//   - No admin claim is required — any authenticated Firebase user can request
+//     a verification OTP for THEIR OWN account.
+//
+// RATE LIMITING (Firestore-backed, atomic):
+//   - Per-account: max 5 OTP sends per 10 minutes.
+//   - Per-IP: max 10 OTP sends per 10 minutes.
+//
+// FLOW:
+//   1. Verify the Firebase ID token → derive uid + email.
+//   2. Rate-limit check (per-account + per-IP).
+//   3. issueChallenge() — atomic Firestore transaction:
+//        - If an active challenge was sent <60s ago, reject (cooldown).
+//        - Otherwise generate a new 6-digit OTP, HMAC-hash it, overwrite the
+//          challenge doc (invalidating any previous active OTP).
+//   4. Render the OceanSky OTP email template.
+//   5. Send via Resend with an idempotency key derived from the challenge so
+//      a retried POST does not deliver a second email.
+//   6. Return generic success. The OTP plaintext is NEVER returned to the
+//      client, NEVER logged, and exists only transiently in memory.
+//
+// RESPONSES:
+//   200 { ok: true, data: { sent: true } }
+//   200 { ok: true, data: { sent: false, cooldownSeconds: N } }  (cooldown)
+//   401 { ok: false, code: "AUTH_NO_TOKEN" | "AUTH_INVALID_TOKEN" }
+//   429 { ok: false, code: "RATE_LIMITED" }
+//   500 { ok: false, code: "OTP_NOT_SENT" | "EMAIL_SEND_FAILED" | ... }
+// ============================================================================
+
+import type { Env } from "../types";
+import { ErrorCode } from "../types";
+import { ok, fail } from "../response";
+import { verifyCustomer } from "../customer-auth";
+import { FirestoreClient } from "../firestore-rest";
+import { issueChallenge } from "../otp/challenge-store";
+import {
+  consumeRateLimit,
+  hashIp,
+  extractClientIp,
+  otpAccountKey,
+  otpIpKey,
+  DEFAULT_LIMITS,
+} from "../otp/rate-limit";
+import { sendEmail } from "../email/resend";
+import { verificationOtpEmail } from "../email/templates";
+
+export async function handleSendVerificationOtp(
+  request: Request,
+  env: Env
+): Promise<Response> {
+  // 1. Verify the Firebase ID token — identity comes ONLY from the token.
+  const authResult = await verifyCustomer(request, env);
+  if ("response" in authResult) return authResult.response;
+  const { token } = authResult;
+
+  const uid = token.uid;
+  const email = token.email;
+
+  if (!email) {
+    return fail(
+      "Account email is not available.",
+      ErrorCode.INVALID_EMAIL,
+      400,
+      env.ALLOWED_ORIGIN
+    );
+  }
+
+  // OTP_HASH_SECRET and RESEND_API_KEY must be configured.
+  if (!env.OTP_HASH_SECRET) {
+    console.error("OTP_HASH_SECRET is not configured.");
+    return fail(
+      "Verification is not configured.",
+      ErrorCode.OTP_NOT_CONFIGURED,
+      500,
+      env.ALLOWED_ORIGIN
+    );
+  }
+
+  const firestore = new FirestoreClient(
+    env.FIREBASE_PROJECT_ID,
+    env.FIREBASE_CLIENT_EMAIL,
+    env.FIREBASE_PRIVATE_KEY
+  );
+
+  // 2. Rate limit — per-account + per-IP. Both must pass.
+  const ip = extractClientIp(request);
+  const ipHash = await hashIp(ip);
+  const accountRl = await consumeRateLimit(
+    firestore,
+    otpAccountKey(uid),
+    DEFAULT_LIMITS.otpPerAccount
+  );
+  if (!accountRl.allowed) {
+    return fail(
+      "Too many verification requests. Please try again later.",
+      ErrorCode.RATE_LIMITED,
+      429,
+      env.ALLOWED_ORIGIN
+    );
+  }
+  const ipRl = await consumeRateLimit(
+    firestore,
+    otpIpKey(ipHash),
+    DEFAULT_LIMITS.otpPerIp
+  );
+  if (!ipRl.allowed) {
+    return fail(
+      "Too many verification requests from this network. Please try again later.",
+      ErrorCode.RATE_LIMITED,
+      429,
+      env.ALLOWED_ORIGIN
+    );
+  }
+
+  // 3. Issue the challenge (atomic, with cooldown + previous-code invalidation).
+  let issue;
+  try {
+    issue = await issueChallenge(firestore, uid, email, env.OTP_HASH_SECRET);
+  } catch (err) {
+    console.error("issueChallenge failed:", err instanceof Error ? err.message : String(err));
+    return fail(
+      "Unable to issue a verification code.",
+      ErrorCode.OTP_NOT_SENT,
+      500,
+      env.ALLOWED_ORIGIN
+    );
+  }
+
+  if (!issue.ok || !issue.otp) {
+    if (issue.cooldownRemainingMs && issue.cooldownRemainingMs > 0) {
+      const cooldownSeconds = Math.ceil(issue.cooldownRemainingMs / 1000);
+      return ok(
+        { sent: false, cooldownSeconds },
+        200,
+        env.ALLOWED_ORIGIN
+      );
+    }
+    return fail(
+      issue.error || "Unable to issue a verification code.",
+      ErrorCode.OTP_NOT_SENT,
+      500,
+      env.ALLOWED_ORIGIN
+    );
+  }
+
+  // 4. Render the OceanSky-branded OTP email.
+  const rendered = verificationOtpEmail(issue.otp, email);
+
+  // 5. Send via Resend. Idempotency key = uid + issuedAt so a retried POST for
+  //    the SAME challenge is deduplicated by Resend (a new challenge issued
+  //    after the cooldown has a different issuedAt → different key → not
+  //    deduplicated, which is correct).
+  const idemKey = `otp:${uid}:${issue.issuedAt}`;
+  const sent = await sendEmail(env, { to: email, ...rendered }, idemKey);
+
+  if (!sent.ok) {
+    // The challenge was already stored with the new OTP, so the user can still
+    // request a resend after the cooldown. We surface a generic failure.
+    return fail(
+      sent.error || "Unable to send verification email.",
+      ErrorCode.EMAIL_SEND_FAILED,
+      500,
+      env.ALLOWED_ORIGIN
+    );
+  }
+
+  // 6. Generic success — the OTP plaintext is never returned to the client.
+  return ok({ sent: true }, 200, env.ALLOWED_ORIGIN);
+}
