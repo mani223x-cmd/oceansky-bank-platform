@@ -18,8 +18,15 @@ export function OTPInput({ className, containerClassName, ...props }: React.Comp
 }
 
 export function OTPSlot({ index, className }: { index: number; className?: string }) {
-  const { slots } = useContext(OTPInputContext);
-  const { char, hasFakeCaret, isActive } = slots[index] || { char: "", hasFakeCaret: false, isActive: false };
+  const ctx = useContext(OTPInputContext);
+  // Guard against the context default value (input-otp creates the context
+  // with `{}` as the default, which has no `slots` property). Without this
+  // guard, `slots[index]` throws "Cannot read properties of undefined
+  // (reading '0')" when OTPSlot is rendered outside the provider (e.g. when
+  // the render prop is used instead of children, since the render prop path
+  // does not wrap output in OTPInputContext.Provider).
+  const slots = ctx?.slots;
+  const { char, hasFakeCaret, isActive } = (slots && slots[index]) || { char: "", hasFakeCaret: false, isActive: false };
   return (
     <div
       className={cn(

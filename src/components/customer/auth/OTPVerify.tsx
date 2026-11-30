@@ -360,14 +360,24 @@ export function OTPVerify() {
                     autoFocus
                     inputMode="numeric"
                     pattern="^[0-9]*$"
-                    render={({ slots }) => (
-                      <div className="flex gap-2">
-                        {slots.map((_, i) => (
-                          <OTPSlot key={i} index={i} />
-                        ))}
-                      </div>
-                    )}
-                  />
+                  >
+                    {/*
+                      Use the children API (not the render prop) so that
+                      input-otp wraps these slots in OTPInputContext.Provider.
+                      The render-prop path does NOT set up the provider, which
+                      leaves OTPSlot reading the default context ({}) and
+                      crashing on slots[index]. Six explicit slots match the
+                      six-digit OTP.
+                    */}
+                    <div className="flex gap-2">
+                      <OTPSlot index={0} />
+                      <OTPSlot index={1} />
+                      <OTPSlot index={2} />
+                      <OTPSlot index={3} />
+                      <OTPSlot index={4} />
+                      <OTPSlot index={5} />
+                    </div>
+                  </OTPInput>
                   <p className="text-center text-xs text-muted-foreground">
                     Enter the six digits from your email. Auto-advances as you type.
                   </p>

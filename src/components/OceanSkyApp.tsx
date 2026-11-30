@@ -15,6 +15,7 @@ import { ResetPassword } from "@/components/customer/auth/ResetPassword";
 import { VerifyEmail } from "@/components/customer/auth/VerifyEmail";
 import { AdminLogin } from "@/components/admin/admin/AdminLogin";
 import { getActionCodeFromUrl, type ParsedActionCode } from "@/lib/firebase-action-helpers";
+import { resolveCustomerRoute, isAuthView } from "@/lib/auth/gate";
 
 /**
  * Root component for the OceanSky Bank application.
@@ -162,26 +163,29 @@ export function OceanSkyApp() {
 
   // -------------------------------------------------------------------------
   // Customer portal.
-  // Dashboard requires: firebaseUid + emailVerified.
-  // Unverified users are shown the verification gate (OTPVerify screen).
+  // The verification gate is implemented in resolveCustomerRoute (testable
+  // pure function). The dashboard (CustomerApp) is ONLY reachable when both
+  // firebaseUid AND emailVerified are true. Unverified signed-in users are
+  // routed to the OTP verification screen for ANY non-auth view — including
+  // direct navigation to /dashboard, /accounts, /transfers, etc.
   // -------------------------------------------------------------------------
   if (portal === "customer") {
-    if (!firebaseUid) {
-      if (!isAuthView(view)) {
+    const decision = resolveCustomerRoute({ firebaseUid, emailVerified, view });
+    switch (decision.render) {
+      case "login":
         return <Login />;
-      }
-    } else if (!emailVerified) {
-      if (!isAuthView(view)) {
+      case "register":
+        return <Register />;
+      case "otp":
         return <OTPVerify />;
-      }
-    } else {
-      return <CustomerApp />;
+      case "forgot-password":
+        return <ForgotPassword />;
+      case "gate":
+        return <OTPVerify />;
+      case "dashboard":
+        return <CustomerApp />;
     }
   }
 
   return <Login />;
-}
-
-function isAuthView(view: string): boolean {
-  return ["login", "register", "otp", "forgot-password", ""].includes(view);
 }

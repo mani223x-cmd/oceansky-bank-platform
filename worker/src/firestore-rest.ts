@@ -19,6 +19,24 @@ function documentsUrl(projectId: string): string {
   return `${FIRESTORE_BASE}/projects/${projectId}/databases/(default)/documents`;
 }
 
+/**
+ * Returns the Firestore document RESOURCE NAME (not a URL) for a relative
+ * document path. The resource name is the format required by the batchGet
+ * `documents` field and the commit `writes[].update.name` field:
+ *
+ *   projects/{projectId}/databases/(default)/documents/{relativePath}
+ *
+ * NOTE: This must NOT be a full URL (no https:// prefix). Firestore rejects
+ * full URLs in the batchGet `documents` array with:
+ *   "Document name ... lacks 'projects' at index 0."
+ * The document ID segments in the resource name are RAW (not URL-encoded) —
+ * URL encoding is only for HTTP URL paths, not for resource names in JSON
+ * request bodies.
+ */
+function docResourceName(projectId: string, relativePath: string): string {
+  return `projects/${projectId}/databases/(default)/documents/${relativePath}`;
+}
+
 // ---------------------------------------------------------------------------
 // Path helpers — extract parent path and collection ID from a nested path.
 // For "bank/data/transactions", parent = "bank/data", collectionId = "transactions".
@@ -417,7 +435,10 @@ export class FirestoreClient {
     transaction: string
   ): Promise<{ data: Record<string, unknown> | null; updateTime?: string }> {
     const url = `${documentsUrl(this.projectId)}:batchGet`;
-    const fullPath = `${documentsUrl(this.projectId)}/${path}`;
+    // batchGet's `documents` field expects RESOURCE NAMES, not full URLs.
+    // A resource name is: projects/{projectId}/databases/(default)/documents/{path}
+    // Using a full URL here causes: "Document name ... lacks 'projects' at index 0."
+    const fullPath = docResourceName(this.projectId, path);
     const res = await fetch(url, {
       method: "POST",
       headers: await this.authHeaders(),
@@ -454,7 +475,16 @@ export class FirestoreClient {
     }
   }
 
+  /**
+   * Returns the Firestore document resource name for a relative path.
+   * Used by commit writes (writes[].update.name) and batchGet (documents[]).
+   * The resource name format is:
+   *   projects/{projectId}/databases/(default)/documents/{relativePath}
+   *
+   * This must NOT return a full URL — Firestore rejects full URLs in the
+   * batchGet `documents` array and in commit `update.name` fields.
+   */
   docPath(relativePath: string): string {
-    return `${documentsUrl(this.projectId)}/${relativePath}`;
+    return docResourceName(this.projectId, relativePath);
   }
 }

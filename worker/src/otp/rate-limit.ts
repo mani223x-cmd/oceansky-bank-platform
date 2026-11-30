@@ -71,7 +71,12 @@ export async function consumeRateLimit(
   config: RateLimitConfig
 ): Promise<RateLimitResult> {
   const tx = await firestore.beginTransaction();
-  const path = `${COLLECTION}/${encodeURIComponent(key)}`;
+  // The key (e.g. "otp:uid:{uid}") is used directly as the Firestore document
+  // ID — NOT URL-encoded. Document IDs in Firestore resource names are raw
+  // values in the JSON request body (batchGet documents[], commit update.name).
+  // URL-encoding here would produce "otp%3Auid%3A..." which is a different
+  // (and wrong) document ID. Colons are valid in Firestore document IDs.
+  const path = `${COLLECTION}/${key}`;
   const existing = await firestore.getDocInTransaction(path, tx);
   const t = Date.now();
 
