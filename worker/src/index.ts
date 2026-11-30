@@ -40,7 +40,7 @@
 // ============================================================================
 
 import type { Env } from "./types";
-import { handleCors } from "./cors";
+import { handleCors, parseAllowedOrigins, matchAllowedOrigin } from "./cors";
 import { fail, notFound } from "./response";
 import { handleHealth } from "./routes/health";
 import { handleVerify } from "./routes/verify";
@@ -127,11 +127,28 @@ export default {
     env: Env,
     _ctx: ExecutionContext
   ): Promise<Response> {
-    // 1. CORS preflight + origin validation.
-    const corsResponse = handleCors(request, env.ALLOWED_ORIGIN);
+    // 1. CORS — resolve the matched origin from the comma-separated allowlist.
+    //    ALLOWED_ORIGIN may be a single origin or a comma-separated list (e.g.
+    //    "http://localhost:3000,https://oceansky-bank-platform.vercel.app").
+    //    The matched origin is echoed in response headers; route handlers
+    //    receive it via env.ALLOWED_ORIGIN (overwritten with the single match).
+    const allowedOrigins = parseAllowedOrigins(env.ALLOWED_ORIGIN);
+    const requestOrigin = request.headers.get("Origin");
+    const matchedOrigin = matchAllowedOrigin(requestOrigin, allowedOrigins);
+    // For non-CORS requests (no Origin header, e.g. curl/server-to-server),
+    // use the first allowed origin as the default for response headers.
+    const effectiveOrigin = matchedOrigin || allowedOrigins[0] || "";
+
+    const corsResponse = handleCors(request, allowedOrigins, effectiveOrigin);
     if (corsResponse) {
       return corsResponse;
     }
+
+    // Create a shallow env copy with ALLOWED_ORIGIN set to the single matched
+    // origin. Route handlers and response helpers (ok/fail/notFound) use
+    // env.ALLOWED_ORIGIN for the Access-Control-Allow-Origin header, which
+    // must be a single origin (browsers reject comma-separated values).
+    const envWithOrigin: Env = { ...env, ALLOWED_ORIGIN: effectiveOrigin };
 
     // 2. Parse the route.
     const url = new URL(request.url);
@@ -143,10 +160,10 @@ export default {
     const exactHandler = EXACT_ROUTES[routeKey];
     if (exactHandler) {
       try {
-        return await exactHandler(request, env);
+        return await exactHandler(request, envWithOrigin);
       } catch (err) {
         console.error("Unhandled error:", err);
-        return fail("An internal error occurred.", "INTERNAL_ERROR", 500, env.ALLOWED_ORIGIN);
+        return fail("An internal error occurred.", "INTERNAL_ERROR", 500, envWithOrigin.ALLOWED_ORIGIN);
       }
     }
 
@@ -154,15 +171,15 @@ export default {
     const patternMatch = matchPattern(request.method, pathSegments);
     if (patternMatch) {
       try {
-        return await patternMatch.route.handler(request, env, patternMatch.params);
+        return await patternMatch.route.handler(request, envWithOrigin, patternMatch.params);
       } catch (err) {
         console.error("Unhandled error:", err);
-        return fail("An internal error occurred.", "INTERNAL_ERROR", 500, env.ALLOWED_ORIGIN);
+        return fail("An internal error occurred.", "INTERNAL_ERROR", 500, envWithOrigin.ALLOWED_ORIGIN);
       }
     }
 
     // 5. No match — 404.
-    return notFound(env.ALLOWED_ORIGIN);
+    return notFound(envWithOrigin.ALLOWED_ORIGIN);
   },
 };
 
@@ -171,5 +188,5 @@ export { verifyFirebaseToken, extractBearerToken } from "./firebase-verify";
 export { checkAdmin, requireAdmin } from "./admin-check";
 export { FirestoreClient, toFirestoreValue, fromFirestoreValue, decodeDocument } from "./firestore-rest";
 export { getAccessToken, clearAuthCache } from "./google-auth";
-export { handleCors, corsHeaders } from "./cors";
+export { handleCors, corsHeaders, parseAllowedOrigins, matchAllowedOrigin } from "./cors";
 export { ok, fail, notFound } from "./response";

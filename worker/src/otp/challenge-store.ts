@@ -286,8 +286,15 @@ async function commitRecord(
   // updateTime precondition prevents a lost-update race where another request
   // modified the doc between our read and our commit. If the precondition
   // fails, Firestore rejects the commit and the caller will retry / re-read.
+  //
+  // The Firestore REST API Write object field is "currentDocument" (a
+  // Precondition), NOT "currentUpdate". The Precondition object contains
+  // only { updateTime } — it does NOT have a "name" field (the document name
+  // is already in update.name). Using "currentUpdate" or adding a "name"
+  // causes Firestore to reject the commit with:
+  //   "Unknown name \"currentUpdate\" at 'writes[0]': Cannot find field."
   if (updateTime) {
-    write.currentUpdate = { name: firestore.docPath(path), updateTime };
+    write.currentDocument = { updateTime };
   }
   await firestore.commit([write], tx);
 }

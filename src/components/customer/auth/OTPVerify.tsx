@@ -68,6 +68,13 @@ export function OTPVerify() {
   const [sending, setSending] = useState(false);
   const [cooldown, setCooldown] = useState<number>(0);
   const cooldownTimerRef = useRef<ReturnType<typeof setInterval> | null>(null);
+  // Guard: ensures the auto-request effect fires only ONCE per component
+  // instance, even under React StrictMode double-mounting (dev mode).
+  // Without this, StrictMode causes the effect to fire twice (mount → unmount
+  // → re-mount), consuming an extra rate-limit slot on the Worker. Combined
+  // with the Register flow's own request, this tripled the OTP requests per
+  // registration and quickly exhausted the per-IP rate limit (10 / 10 min).
+  const initialRequestMade = useRef(false);
 
   // -------------------------------------------------------------------------
   // Redirect to /login if not signed in.
@@ -133,6 +140,13 @@ export function OTPVerify() {
 
   useEffect(() => {
     if (!firebaseUid || emailVerified) return;
+    // Prevent the StrictMode double-mount from firing a duplicate request.
+    // The Register flow already sent an OTP; this auto-request is for the
+    // Login-as-unverified flow where no OTP has been sent yet. The Worker's
+    // 60s cooldown handles the duplicate gracefully (returns the countdown,
+    // not an error), but the extra request still consumes a rate-limit slot.
+    if (initialRequestMade.current) return;
+    initialRequestMade.current = true;
     let cancelled = false;
     (async () => {
       // First await defers all setState — avoids synchronous setState in effect.

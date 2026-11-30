@@ -9,9 +9,22 @@ compatibility_flags = ["nodejs_compat"]
 # Replace the values below with your actual Firebase project ID and Vercel URL.
 # ----------------------------------------------------------------------------
 [vars]
-ALLOWED_ORIGIN = "http://localhost:3000"
-FIREBASE_PROJECT_ID = "lard-collective-a3ead"
+# Comma-separated list of allowed CORS origins. The Worker echoes back the
+# matched origin in the Access-Control-Allow-Origin response header.
+# Local dev: http://localhost:3000
+# Production: https://oceansky-bank-platform.vercel.app
+# Set BOTH in Cloudflare: "http://localhost:3000,https://oceansky-bank-platform.vercel.app"
+ALLOWED_ORIGIN = "http://localhost:3000,https://oceansky-bank-platform.vercel.app"
+FIREBASE_PROJECT_ID = "your-firebase-project-id"
+# OceanSky app origin — used as the continueUrl Firebase bakes into password-
+# reset links so they redirect back into the app's ResetPassword page.
+# Local dev: http://localhost:3000
+# Production: https://oceansky-bank-platform.vercel.app/
 APP_URL = "http://localhost:3000"
+# Resend sender address. Defaults to onboarding@resend.dev (Resend's testing
+# sender — can only deliver to the Resend account owner's email on the free
+# tier). Switch to a verified OceanSky domain (e.g. no-reply@oceanskybank.com)
+# AFTER verifying the domain in the Resend dashboard.
 RESEND_FROM_EMAIL = "onboarding@resend.dev"
 
 # ----------------------------------------------------------------------------

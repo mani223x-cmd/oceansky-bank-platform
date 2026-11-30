@@ -185,7 +185,10 @@ export const authService = {
   async requestVerificationOtp(): Promise<ServiceResult<SendOtpResult>> {
     const workerUrl = process.env.NEXT_PUBLIC_WORKER_URL;
     if (!workerUrl) {
-      return err("The secure verification service is not configured.", "SERVICE_NOT_CONFIGURED");
+      return err(
+        "Verification service is not configured. Set NEXT_PUBLIC_WORKER_URL in your environment variables (Vercel Project Settings → Environment Variables) to the Cloudflare Worker URL.",
+        "SERVICE_NOT_CONFIGURED"
+      );
     }
     const authToken = await getAuthToken();
     if (!authToken) {
