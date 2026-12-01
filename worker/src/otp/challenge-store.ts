@@ -46,6 +46,7 @@
 
 import { FirestoreClient, toFirestoreValue } from "../firestore-rest";
 import { hashOtp, verifyOtpHash, OTP_CONFIG } from "./otp";
+import { withRetry } from "./retry";
 
 const COLLECTION = "bank/data/otp-challenges";
 
@@ -141,52 +142,59 @@ export async function issueChallenge(
   email: string,
   secret: string
 ): Promise<IssueResult> {
-  const normalized = normalizeEmail(email);
-  const tx = await firestore.beginTransaction();
-  const path = docPath(uid);
+  // The transactional body is wrapped with withRetry so that a 409 ABORTED
+  // (contention with a concurrent verify/send for the same UID) triggers a
+  // fresh transaction that re-reads the latest challenge state. This does NOT
+  // weaken the cooldown or single-use protection — each retry sees the
+  // latest document and re-validates all preconditions.
+  return withRetry(async () => {
+    const normalized = normalizeEmail(email);
+    const tx = await firestore.beginTransaction();
+    const path = docPath(uid);
 
-  const existing = await firestore.getDocInTransaction(path, tx);
-  const existingRec = decodeChallenge(existing.data ?? null);
+    const existing = await firestore.getDocInTransaction(path, tx);
+    const existingRec = decodeChallenge(existing.data ?? null);
 
-  const t = nowMs();
-  if (existingRec && existingRec.status === "active" && t - existingRec.lastSentAt < OTP_CONFIG.RESEND_COOLDOWN_MS) {
-    // Cooldown — do not issue a new code. The previous one is still valid.
-    return {
-      ok: false,
-      cooldownRemainingMs: OTP_CONFIG.RESEND_COOLDOWN_MS - (t - existingRec.lastSentAt),
-      error: "A code was recently sent. Please wait before requesting another.",
+    const t = nowMs();
+    if (existingRec && existingRec.status === "active" && t - existingRec.lastSentAt < OTP_CONFIG.RESEND_COOLDOWN_MS) {
+      // Cooldown — do not issue a new code. The previous one is still valid.
+      return {
+        ok: false,
+        cooldownRemainingMs: OTP_CONFIG.RESEND_COOLDOWN_MS - (t - existingRec.lastSentAt),
+        error: "A code was recently sent. Please wait before requesting another.",
+      };
+    }
+
+    const otp = generateOtpInternal();
+    const otpHash = await hashOtp(otp, secret);
+
+    const rec: ChallengeRecord = {
+      uid,
+      emailNormalized: normalized,
+      otpHash,
+      createdAt: t,
+      expiresAt: t + OTP_CONFIG.EXPIRY_MS,
+      lastSentAt: t,
+      attempts: 0,
+      status: "active",
     };
-  }
 
-  const otp = generateOtpInternal();
-  const otpHash = await hashOtp(otp, secret);
+    // overwrite == create-or-replace; a previous active challenge is implicitly
+    // invalidated because its hash no longer matches any stored document.
+    const write = {
+      update: {
+        name: firestore.docPath(path),
+        fields: Object.fromEntries(
+          Object.entries(encodeChallenge(rec)).map(([k, v]) => [k, toFirestoreValue(v)])
+        ),
+      },
+      // No precondition — we intentionally allow overwrite.
+    };
 
-  const rec: ChallengeRecord = {
-    uid,
-    emailNormalized: normalized,
-    otpHash,
-    createdAt: t,
-    expiresAt: t + OTP_CONFIG.EXPIRY_MS,
-    lastSentAt: t,
-    attempts: 0,
-    status: "active",
-  };
+    await firestore.commit([write], tx);
 
-  // overwrite == create-or-replace; a previous active challenge is implicitly
-  // invalidated because its hash no longer matches any stored document.
-  const write = {
-    update: {
-      name: firestore.docPath(path),
-      fields: Object.fromEntries(
-        Object.entries(encodeChallenge(rec)).map(([k, v]) => [k, toFirestoreValue(v)])
-      ),
-    },
-    // No precondition — we intentionally allow overwrite.
-  };
-
-  await firestore.commit([write], tx);
-
-  return { ok: true, otp, issuedAt: t };
+    return { ok: true, otp, issuedAt: t };
+  });
 }
 
 // ---------------------------------------------------------------------------
@@ -214,54 +222,69 @@ export async function verifyChallenge(
   submittedOtp: string,
   secret: string
 ): Promise<VerifyResult> {
-  const tx = await firestore.beginTransaction();
-  const path = docPath(uid);
-  const existing = await firestore.getDocInTransaction(path, tx);
-  const rec = decodeChallenge(existing.data ?? null);
+  // The transactional body is wrapped with withRetry so that a 409 ABORTED
+  // (contention with a concurrent verify/send for the same UID) triggers a
+  // fresh transaction that re-reads the latest challenge state and
+  // re-validates all preconditions.
+  //
+  // This preserves single-use enforcement: if a concurrent request consumed
+  // the challenge between our read and our commit, our commit aborts (409
+  // because the updateTime precondition fails). The retry re-reads the doc,
+  // sees status "consumed", and returns "already been used" — the OTP cannot
+  // be consumed twice.
+  //
+  // Invalid OTPs and expired codes return normally (as { ok: false }) — they
+  // are NOT retried. Only thrown 409 errors trigger a retry.
+  return withRetry(async () => {
+    const tx = await firestore.beginTransaction();
+    const path = docPath(uid);
+    const existing = await firestore.getDocInTransaction(path, tx);
+    const rec = decodeChallenge(existing.data ?? null);
 
-  if (!rec) {
-    return { ok: false, error: "No active verification code. Request a new one." };
-  }
+    if (!rec) {
+      return { ok: false, error: "No active verification code. Request a new one." };
+    }
 
-  const t = nowMs();
+    const t = nowMs();
 
-  // Status gate — once consumed/locked/expired, the challenge is dead.
-  if (rec.status === "consumed") {
-    return { ok: false, error: "This code has already been used. Request a new one." };
-  }
-  if (rec.status === "locked") {
-    return { ok: false, error: "Too many incorrect attempts. Request a new code." };
-  }
-  if (rec.status === "expired" || t >= rec.expiresAt) {
-    // Persist the expired status (best-effort; still rejected below).
-    await commitStatus(firestore, path, rec, "expired", tx, existing.updateTime);
-    return { ok: false, error: "This code has expired. Request a new one." };
-  }
+    // Status gate — once consumed/locked/expired, the challenge is dead.
+    if (rec.status === "consumed") {
+      return { ok: false, error: "This code has already been used. Request a new one." };
+    }
+    if (rec.status === "locked") {
+      return { ok: false, error: "Too many incorrect attempts. Request a new code." };
+    }
+    if (rec.status === "expired" || t >= rec.expiresAt) {
+      // Persist the expired status (best-effort; still rejected below).
+      await commitStatus(firestore, path, rec, "expired", tx, existing.updateTime);
+      return { ok: false, error: "This code has expired. Request a new one." };
+    }
 
-  const matches = await verifyOtpHash(submittedOtp, secret, rec.otpHash);
+    const matches = await verifyOtpHash(submittedOtp, secret, rec.otpHash);
 
-  if (!matches) {
-    const newAttempts = rec.attempts + 1;
-    const locked = newAttempts >= OTP_CONFIG.MAX_ATTEMPTS;
-    const updated: ChallengeRecord = {
-      ...rec,
-      attempts: newAttempts,
-      status: locked ? "locked" : "active",
-    };
-    await commitRecord(firestore, path, updated, tx, existing.updateTime);
-    return {
-      ok: false,
-      error: locked
-        ? "Too many incorrect attempts. Request a new code."
-        : "Incorrect code.",
-      attemptsRemaining: Math.max(0, OTP_CONFIG.MAX_ATTEMPTS - newAttempts),
-    };
-  }
+    if (!matches) {
+      const newAttempts = rec.attempts + 1;
+      const locked = newAttempts >= OTP_CONFIG.MAX_ATTEMPTS;
+      const updated: ChallengeRecord = {
+        ...rec,
+        attempts: newAttempts,
+        status: locked ? "locked" : "active",
+      };
+      await commitRecord(firestore, path, updated, tx, existing.updateTime);
+      return {
+        ok: false,
+        error: locked
+          ? "Too many incorrect attempts. Request a new code."
+          : "Incorrect code.",
+        attemptsRemaining: Math.max(0, OTP_CONFIG.MAX_ATTEMPTS - newAttempts),
+      };
+    }
 
-  // Correct — consume the challenge.
-  const consumed: ChallengeRecord = { ...rec, status: "consumed" };
-  await commitRecord(firestore, path, consumed, tx, existing.updateTime);
-  return { ok: true };
+    // Correct — consume the challenge.
+    const consumed: ChallengeRecord = { ...rec, status: "consumed" };
+    await commitRecord(firestore, path, consumed, tx, existing.updateTime);
+    return { ok: true };
+  });
 }
 
 // ---------------------------------------------------------------------------

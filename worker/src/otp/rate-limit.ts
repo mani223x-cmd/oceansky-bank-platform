@@ -35,6 +35,7 @@
 // ============================================================================
 
 import { FirestoreClient, toFirestoreValue } from "../firestore-rest";
+import { withRetry } from "./retry";
 
 const COLLECTION = "bank/data/auth-rate-limits";
 const WINDOW_MS = 10 * 60 * 1000; // 10 minutes
@@ -70,60 +71,67 @@ export async function consumeRateLimit(
   key: string,
   config: RateLimitConfig
 ): Promise<RateLimitResult> {
-  const tx = await firestore.beginTransaction();
-  // The key (e.g. "otp:uid:{uid}") is used directly as the Firestore document
-  // ID — NOT URL-encoded. Document IDs in Firestore resource names are raw
-  // values in the JSON request body (batchGet documents[], commit update.name).
-  // URL-encoding here would produce "otp%3Auid%3A..." which is a different
-  // (and wrong) document ID. Colons are valid in Firestore document IDs.
-  const path = `${COLLECTION}/${key}`;
-  const existing = await firestore.getDocInTransaction(path, tx);
-  const t = Date.now();
+  // Wrapped with withRetry so that a 409 ABORTED (contention on the rate-limit
+  // document from concurrent requests) triggers a fresh transaction that
+  // re-reads the latest count. This does NOT weaken the rate limit — each
+  // retry sees the latest count and re-validates the limit. If the retry
+  // exhausts, the error propagates and the caller returns a controlled error.
+  return withRetry(async () => {
+    const tx = await firestore.beginTransaction();
+    // The key (e.g. "otp:uid:{uid}") is used directly as the Firestore document
+    // ID — NOT URL-encoded. Document IDs in Firestore resource names are raw
+    // values in the JSON request body (batchGet documents[], commit update.name).
+    // URL-encoding here would produce "otp%3Auid%3A..." which is a different
+    // (and wrong) document ID. Colons are valid in Firestore document IDs.
+    const path = `${COLLECTION}/${key}`;
+    const existing = await firestore.getDocInTransaction(path, tx);
+    const t = Date.now();
 
-  let count: number;
-  let windowStart: number;
+    let count: number;
+    let windowStart: number;
 
-  if (existing.data) {
-    const prevCount = Number((existing.data as Record<string, unknown>).count ?? 0);
-    const prevWindow = Number((existing.data as Record<string, unknown>).windowStart ?? 0);
-    if (t - prevWindow >= config.windowMs) {
-      // Window elapsed — reset.
+    if (existing.data) {
+      const prevCount = Number((existing.data as Record<string, unknown>).count ?? 0);
+      const prevWindow = Number((existing.data as Record<string, unknown>).windowStart ?? 0);
+      if (t - prevWindow >= config.windowMs) {
+        // Window elapsed — reset.
+        count = 1;
+        windowStart = t;
+      } else {
+        count = prevCount + 1;
+        windowStart = prevWindow;
+      }
+    } else {
       count = 1;
       windowStart = t;
-    } else {
-      count = prevCount + 1;
-      windowStart = prevWindow;
     }
-  } else {
-    count = 1;
-    windowStart = t;
-  }
 
-  if (count > config.max) {
-    // Over the limit — do NOT commit a change. Reject.
-    const retryAfterMs = Math.max(1000, windowStart + config.windowMs - t);
-    return { allowed: false, remaining: 0, retryAfterMs };
-  }
+    if (count > config.max) {
+      // Over the limit — do NOT commit a change. Reject.
+      const retryAfterMs = Math.max(1000, windowStart + config.windowMs - t);
+      return { allowed: false, remaining: 0, retryAfterMs };
+    }
 
-  const fields = {
-    key,
-    count,
-    windowStart,
-    lastRequestAt: t,
-  };
+    const fields = {
+      key,
+      count,
+      windowStart,
+      lastRequestAt: t,
+    };
 
-  const write = {
-    update: {
-      name: firestore.docPath(path),
-      fields: Object.fromEntries(
-        Object.entries(fields).map(([k, v]) => [k, toFirestoreValue(v)])
-      ),
-    },
-  };
+    const write = {
+      update: {
+        name: firestore.docPath(path),
+        fields: Object.fromEntries(
+          Object.entries(fields).map(([k, v]) => [k, toFirestoreValue(v)])
+        ),
+      },
+    };
 
-  await firestore.commit([write], tx);
+    await firestore.commit([write], tx);
 
-  return { allowed: true, remaining: Math.max(0, config.max - count) };
+    return { allowed: true, remaining: Math.max(0, config.max - count) };
+  });
 }
 
 /**
