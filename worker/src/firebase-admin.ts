@@ -71,6 +71,11 @@ export interface GenerateResetLinkResult {
 /**
  * Marks a Firebase user's email as verified using the Identity Toolkit REST API.
  *
+ * Includes a bounded retry (2 additional attempts = 3 total) for transient
+ * failures (network errors, 5xx responses). This is NOT a Firestore
+ * transaction retry — it's a simple HTTP retry. 4xx responses (permission
+ * errors, invalid UIDs) are NOT retried.
+ *
  * @param env   Worker env with service-account credentials.
  * @param uid   The Firebase UID (MUST come from a verified ID token).
  */
@@ -79,28 +84,53 @@ export async function markEmailVerified(env: AdminEnv, uid: string): Promise<Mar
     return { ok: false, error: "Invalid UID." };
   }
 
-  try {
-    const token = await getFirebaseAccessToken(env.FIREBASE_CLIENT_EMAIL, env.FIREBASE_PRIVATE_KEY);
-    const res = await fetch(`${IDENTITY_TOOLKIT_BASE}/accounts:update`, {
-      method: "POST",
-      headers: {
-        Authorization: `Bearer ${token}`,
-        "Content-Type": "application/json",
-      },
-      body: JSON.stringify({ localId: uid, emailVerified: true }),
-    });
+  const MAX_RETRIES = 2; // 3 total attempts
+  let lastError = "Unable to update verification status.";
 
-    if (!res.ok) {
+  for (let attempt = 0; attempt <= MAX_RETRIES; attempt++) {
+    try {
+      const token = await getFirebaseAccessToken(env.FIREBASE_CLIENT_EMAIL, env.FIREBASE_PRIVATE_KEY);
+      const res = await fetch(`${IDENTITY_TOOLKIT_BASE}/accounts:update`, {
+        method: "POST",
+        headers: {
+          Authorization: `Bearer ${token}`,
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({ localId: uid, emailVerified: true }),
+      });
+
+      if (res.ok) {
+        return { ok: true };
+      }
+
+      // Read the error body for logging.
       const raw = await res.text().catch(() => "");
       console.error(`Identity Toolkit accounts:update failed (HTTP ${res.status}) for uid=${redact(uid)}:`, raw);
-      return { ok: false, error: "Unable to update verification status." };
-    }
+      lastError = "Unable to update verification status.";
 
-    return { ok: true };
-  } catch (err) {
-    console.error("markEmailVerified threw:", err instanceof Error ? err.message : String(err));
-    return { ok: false, error: "Unable to update verification status." };
+      // 4xx errors (except 429) are NOT retried — they indicate permission
+      // issues, invalid UIDs, or malformed requests that won't succeed on retry.
+      if (res.status >= 400 && res.status < 500 && res.status !== 429) {
+        return { ok: false, error: lastError };
+      }
+
+      // 5xx and 429 (rate limit) are retried with a short backoff.
+      if (attempt < MAX_RETRIES) {
+        const delay = 300 * Math.pow(2, attempt) + Math.random() * 100;
+        await new Promise((r) => setTimeout(r, delay));
+      }
+    } catch (err) {
+      // Network-level failure (DNS, TLS, timeout). Retry.
+      console.error(`markEmailVerified attempt ${attempt + 1} threw:`, err instanceof Error ? err.message : String(err));
+      lastError = "Unable to update verification status.";
+      if (attempt < MAX_RETRIES) {
+        const delay = 300 * Math.pow(2, attempt) + Math.random() * 100;
+        await new Promise((r) => setTimeout(r, delay));
+      }
+    }
   }
+
+  return { ok: false, error: lastError };
 }
 
 /**

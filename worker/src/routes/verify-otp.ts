@@ -121,12 +121,19 @@ export async function handleVerifyOtp(
   // 4. Mark the Firebase user's email as verified via Identity Toolkit.
   //    This is the AUTHORITATIVE verification update — the frontend never sets
   //    this flag itself. If this call fails, we DO NOT tell the user they are
-  //    verified; they must retry.
+  //    verified.
+  //
+  //    SECURITY: The challenge was already consumed in step 3 and MUST remain
+  //    consumed. OTPs are single-use — we never reactivate a consumed challenge.
+  //    If markEmailVerified fails, the user must request a completely new code
+  //    (subject to the 60s cooldown and rate limits). This is the correct
+  //    security trade-off: single-use enforcement is more important than
+  //    saving the user from requesting a new code.
   const marked = await markEmailVerified(env, uid);
   if (!marked.ok) {
     return fail(
-      "Verification could not be completed. Please try again.",
-      ErrorCode.FIREBASE_ADMIN_FAILED,
+      "Your code was verified, but we couldn't complete the verification. Please request a new code and try again.",
+      ErrorCode.OTP_VERIFIED_UPDATE_FAILED,
       500,
       env.ALLOWED_ORIGIN
     );

@@ -125,6 +125,10 @@ export const ErrorCode = {
   RESET_LINK_FAILED: "RESET_LINK_FAILED",
   INVALID_EMAIL: "INVALID_EMAIL",
   FIREBASE_ADMIN_FAILED: "FIREBASE_ADMIN_FAILED",
+  // The OTP was verified correctly, but the Firebase emailVerified update
+  // failed. The challenge remains consumed to enforce single-use OTP security.
+  // The user must request a new code � NOT be told the code was incorrect.
+  OTP_VERIFIED_UPDATE_FAILED: "OTP_VERIFIED_UPDATE_FAILED",
 } as const;
 
 export type ErrorCode = typeof ErrorCode[keyof typeof ErrorCode];

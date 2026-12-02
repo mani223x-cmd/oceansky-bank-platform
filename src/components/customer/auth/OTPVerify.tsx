@@ -228,6 +228,10 @@ export function OTPVerify() {
         // Clear the OTP input so the user can re-enter.
         setOtp("");
         // Map specific error codes to friendly messages.
+        // CRITICAL: backend failures (FIREBASE_ADMIN_FAILED,
+        // OTP_VERIFIED_UPDATE_FAILED, OTP_NOT_SENT) must NOT show
+        // "Incorrect code" — the code may have been correct but the
+        // backend couldn't complete the operation.
         if (res.code === "OTP_LOCKED") {
           setAttemptsRemaining(0);
           toast({
@@ -241,7 +245,37 @@ export function OTPVerify() {
             description: "Please request a new code.",
             variant: "destructive",
           });
+        } else if (res.code === "OTP_VERIFIED_UPDATE_FAILED") {
+          // The OTP was CORRECT but the Firebase emailVerified update failed.
+          // SECURITY: the challenge was consumed and MUST remain consumed —
+          // OTPs are single-use. The user must request a NEW code.
+          // Clear the OTP input so the user doesn't try to reuse the old code.
+          toast({
+            title: "Verification couldn't complete",
+            description: "Your code was correct but we couldn't finalize verification. Please request a new code.",
+            variant: "destructive",
+          });
+        } else if (res.code === "OTP_NOT_SENT" || res.code === "FIREBASE_ADMIN_FAILED") {
+          // Backend error — NOT an incorrect code.
+          toast({
+            title: "Verification unavailable",
+            description: res.error || "Please try again in a moment.",
+            variant: "destructive",
+          });
+        } else if (res.code === "OTP_NO_ACTIVE") {
+          toast({
+            title: "Code already used",
+            description: "Please request a new code.",
+            variant: "destructive",
+          });
+        } else if (res.code === "RATE_LIMITED") {
+          toast({
+            title: "Too many requests",
+            description: "Please wait before trying again.",
+            variant: "destructive",
+          });
         } else {
+          // OTP_INVALID or unknown code — this is a genuine "incorrect code."
           toast({
             title: "Incorrect code",
             description: res.error || "Please check the code and try again.",
