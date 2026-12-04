@@ -47,6 +47,7 @@ import { ok, fail } from "../response";
 import { verifyCustomer } from "../customer-auth";
 import { FirestoreClient } from "../firestore-rest";
 import { issueChallenge } from "../otp/challenge-store";
+import type { SessionPurpose } from "../otp/session-grant";
 import {
   consumeRateLimit,
   hashIp,
@@ -57,6 +58,68 @@ import {
 } from "../otp/rate-limit";
 import { sendEmail } from "../email/resend";
 import { verificationOtpEmail } from "../email/templates";
+
+/**
+ * Parses and validates the `purpose` field from the request body.
+ *
+ * SECURITY: The purpose field is REQUIRED. Missing or invalid purpose is
+ * rejected with HTTP 400 — never silently defaulted to "registration".
+ * This prevents a client from accidentally using the wrong OTP flow.
+ *
+ * @returns The validated purpose, or a fail() Response on invalid input.
+ */
+async function parsePurpose(
+  request: Request,
+  env: Env
+): Promise<SessionPurpose | Response> {
+  let body: { purpose?: unknown };
+  try {
+    const raw = await request.text();
+    if (!raw || !raw.trim()) {
+      // No body at all — reject. Purpose is required.
+      return fail(
+        "Missing 'purpose' field. Must be 'registration' or 'signin'.",
+        ErrorCode.OTP_PURPOSE_MISMATCH,
+        400,
+        env.ALLOWED_ORIGIN
+      );
+    }
+    body = JSON.parse(raw);
+  } catch {
+    return fail(
+      "Invalid request body. Must be JSON with a 'purpose' field.",
+      ErrorCode.INVALID_BODY,
+      400,
+      env.ALLOWED_ORIGIN
+    );
+  }
+  if (!body || typeof body !== "object") {
+    return fail(
+      "Invalid request body. Must be JSON with a 'purpose' field.",
+      ErrorCode.INVALID_BODY,
+      400,
+      env.ALLOWED_ORIGIN
+    );
+  }
+  const purposeRaw = typeof body.purpose === "string" ? body.purpose.trim() : "";
+  if (!purposeRaw) {
+    return fail(
+      "Missing 'purpose' field. Must be 'registration' or 'signin'.",
+      ErrorCode.OTP_PURPOSE_MISMATCH,
+      400,
+      env.ALLOWED_ORIGIN
+    );
+  }
+  if (purposeRaw !== "registration" && purposeRaw !== "signin") {
+    return fail(
+      "Invalid verification purpose. Must be 'registration' or 'signin'.",
+      ErrorCode.OTP_PURPOSE_MISMATCH,
+      400,
+      env.ALLOWED_ORIGIN
+    );
+  }
+  return purposeRaw as SessionPurpose;
+}
 
 export async function handleSendVerificationOtp(
   request: Request,
@@ -89,6 +152,11 @@ export async function handleSendVerificationOtp(
       env.ALLOWED_ORIGIN
     );
   }
+
+  // Parse the `purpose` field. The body may be empty (default "registration").
+  const purposeOrResponse = await parsePurpose(request, env);
+  if (purposeOrResponse instanceof Response) return purposeOrResponse;
+  const purpose: SessionPurpose = purposeOrResponse;
 
   const firestore = new FirestoreClient(
     env.FIREBASE_PROJECT_ID,
@@ -127,9 +195,12 @@ export async function handleSendVerificationOtp(
   }
 
   // 3. Issue the challenge (atomic, with cooldown + previous-code invalidation).
+  //    The `purpose` binds the challenge to either "registration" or "signin"
+  //    so a registration OTP cannot be submitted at verify-otp with purpose
+  //    "signin" and vice versa.
   let issue;
   try {
-    issue = await issueChallenge(firestore, uid, email, env.OTP_HASH_SECRET);
+    issue = await issueChallenge(firestore, uid, email, env.OTP_HASH_SECRET, purpose, token.authTime);
   } catch (err) {
     console.error("issueChallenge failed:", err instanceof Error ? err.message : String(err));
     return fail(

@@ -299,7 +299,7 @@ describe("challenge-store path construction", () => {
     // issueChallenge will call beginTransaction + getDocInTransaction + commit.
     // The getDocInTransaction call must use a resource name.
     try {
-      await issueChallenge(fs, "uid-alphanumeric-123", "user@example.com", "test-secret-32-chars-min!!");
+      await issueChallenge(fs, "uid-alphanumeric-123", "user@example.com", "test-secret-32-chars-min!!", "registration", 1700000000);
     } catch {
       // May throw due to mock — we only care about the captured requests.
     }

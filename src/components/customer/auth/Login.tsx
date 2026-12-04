@@ -36,25 +36,19 @@ export function Login() {
         setLoading(false);
         return;
       }
-      // Firebase Auth state listener (onAuthStateChanged in OceanSkyApp)
-      // will pick up the authenticated user automatically.
-      // Check email verification status.
-      if (!res.data.emailVerified) {
-        // User is authenticated but NOT email-verified.
-        // Route to the verification gate — NO dashboard access.
-        toast({
-          title: "Email verification required",
-          description: "We'll send a six-digit code to your email to verify your account.",
-        });
-        go("/otp");
-      } else {
-        // Authenticated AND verified — go to dashboard.
-        toast({
-          title: "Welcome back",
-          description: "You're signed in.",
-        });
-        go("/dashboard");
-      }
+      // ALWAYS require a sign-in OTP after a successful Firebase sign-in —
+      // even if the user's email is already verified. The Worker creates a
+      // session grant bound to the Firebase auth_time after the OTP succeeds.
+      // A fresh sign-in produces a new auth_time, so any previous grant is
+      // invalidated and a fresh OTP is required.
+      //
+      // Route to /otp/signin so OTPVerify knows the purpose. The auth.login()
+      // service method has already triggered the Worker to send the OTP email.
+      toast({
+        title: "Verification required",
+        description: "We sent a six-digit code to your email to authorize this session.",
+      });
+      go("/otp/signin");
     } catch {
       toast({ title: "Network error", variant: "destructive" });
     }

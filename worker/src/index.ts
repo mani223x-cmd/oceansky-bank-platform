@@ -52,6 +52,8 @@ import { handleListTransactions, handleTransactionDetail } from "./routes/transa
 import { handleSendVerificationOtp } from "./routes/send-verification-otp";
 import { handleVerifyOtp } from "./routes/verify-otp";
 import { handleRequestPasswordReset } from "./routes/request-password-reset";
+import { handleCheckSession } from "./routes/check-session";
+import { handleCreateCustomerProfile } from "./routes/create-customer-profile";
 
 // Exact-match routes — "METHOD /path" → handler.
 const EXACT_ROUTES: Record<string, (request: Request, env: Env) => Promise<Response>> = {
@@ -65,6 +67,10 @@ const EXACT_ROUTES: Record<string, (request: Request, env: Env) => Promise<Respo
   "POST /api/auth/send-verification-otp": handleSendVerificationOtp,
   "POST /api/auth/verify-otp": handleVerifyOtp,
   "POST /api/auth/request-password-reset": handleRequestPasswordReset,
+  // OTP session grant (sign-in OTP):
+  "GET /api/auth/check-session": handleCheckSession,
+  // Customer profile creation (registration flow):
+  "POST /api/customer/create-profile": handleCreateCustomerProfile,
 };
 
 // Pattern routes — for paths with parameters (e.g., /api/admin/customers/:customerId/accounts).

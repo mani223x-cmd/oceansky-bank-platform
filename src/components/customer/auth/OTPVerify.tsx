@@ -25,27 +25,40 @@ import {
 /**
  * Six-Digit Email Verification Screen (Auth Infrastructure Upgrade)
  *
+ * Purpose prop:
+ *   - "registration": the OTP marks the Firebase user's email as verified.
+ *     Shown after the Register flow. On success, the user is still NOT session-
+ *     authorized — they must sign in, which triggers a sign-in OTP.
+ *   - "signin":       the OTP creates a session grant bound to the Firebase
+ *     auth_time. Shown after the Login flow AND when the session gate fires
+ *     (signed in but no valid grant). On success, the session is authorized
+ *     and the dashboard renders.
+ *
  * Flow:
  *   1. On mount: if no signed-in Firebase user → redirect to /login.
- *   2. If the user is already emailVerified → redirect to /dashboard.
- *   3. Auto-request an OTP from the Worker on first mount. If a code was
- *      recently sent (e.g. by Register), the Worker returns a cooldown and
- *      the countdown timer starts from the returned value.
- *   4. The user enters the six-digit code using the polished OTP input
- *      (auto-advance, backspace navigation, paste support, accessible labels).
- *   5. On submit, the frontend posts the code to the Worker
- *      POST /api/auth/verify-otp with the Firebase ID token. The Worker
- *      validates the OTP AND marks Firebase emailVerified=true via Identity
- *      Toolkit. Only then does it return success.
- *   6. On success, the frontend reloads the Firebase user + force-refreshes
- *      the ID token so onAuthStateChanged fires with emailVerified=true and
- *      the auth store syncs. The user is then routed to /dashboard.
+ *   2. (registration only) If the user is already emailVerified → redirect
+ *      to /dashboard (or sign-in OTP if session not authorized).
+ *   3. (signin only) If sessionAuthorized is already true → redirect to
+ *      /dashboard (no OTP needed — e.g. browser refresh with a valid grant).
+ *   4. Auto-request an OTP of the right `purpose` from the Worker on first
+ *      mount. If a code was recently sent (e.g. by Login/Register), the
+ *      Worker returns a cooldown and the countdown timer starts.
+ *   5. The user enters the six-digit code (auto-advance, paste, accessible).
+ *   6. On submit, the frontend posts the code + purpose to the Worker
+ *      POST /api/auth/verify-otp. For registration, the Worker marks
+ *      emailVerified. For signin, the Worker creates a session grant.
+ *   7. On success, the frontend reloads the Firebase user + force-refreshes
+ *      the ID token. For signin, the fresh token carries the SAME auth_time
+ *      (refresh doesn't change it), so the grant remains valid.
+ *   8. The OceanSkyApp checkSession effect re-derives sessionAuthorized and
+ *      routes to /dashboard (signin) or stays on OTP (registration needs a
+ *      sign-in next).
  *
  * NO BYPASS:
- *   - The frontend never declares the account verified — the Worker is the
- *     authority.
- *   - Refresh / direct URL navigation cannot bypass the gate — it is derived
- *     from Firebase emailVerified in the auth store.
+ *   - The frontend never declares the session authorized — the Worker is the
+ *     authority (it creates the grant bound to auth_time).
+ *   - Refresh / direct URL navigation cannot bypass the gate — sessionAuthorized
+ *     is re-derived from the Worker on every boot.
  *   - The 60-second resend cooldown is enforced SERVER-SIDE; the local
  *     countdown is only for UX.
  */
@@ -54,10 +67,11 @@ type Phase = "input" | "verifying" | "syncing" | "success";
 
 const RESEND_COOLDOWN_SECONDS = 60;
 
-export function OTPVerify() {
+export function OTPVerify({ purpose = "registration" }: { purpose?: "registration" | "signin" }) {
   const go = useRouterStore((s) => s.go);
   const firebaseUid = useAuthStore((s) => s.firebaseUid);
   const emailVerified = useAuthStore((s) => s.emailVerified);
+  const sessionAuthorized = useAuthStore((s) => s.sessionAuthorized);
   const email = useAuthStore((s) => s.email);
 
   const [otp, setOtp] = useState("");
@@ -86,13 +100,25 @@ export function OTPVerify() {
   }, [firebaseUid, go]);
 
   // -------------------------------------------------------------------------
-  // Redirect to /dashboard if already verified.
+  // Redirect to /dashboard when the OTP goal has been achieved:
+  //   - registration: redirect once emailVerified becomes true. The user is
+  //     NOT yet session-authorized — OceanSkyApp's session gate will then route
+  //     them to the sign-in OTP (or dashboard if a grant already exists).
+  //   - signin: redirect once sessionAuthorized becomes true. The Worker has
+  //     created a session grant bound to the current auth_time and the
+  //     checkSession effect has confirmed it.
+  // The redirect is skipped during the "syncing" phase so the success UI can
+  // show briefly before navigation.
   // -------------------------------------------------------------------------
   useEffect(() => {
-    if (firebaseUid && emailVerified && phase !== "syncing") {
+    if (!firebaseUid) return;
+    if (phase === "syncing") return;
+    if (purpose === "registration" && emailVerified) {
+      go("/dashboard");
+    } else if (purpose === "signin" && sessionAuthorized) {
       go("/dashboard");
     }
-  }, [firebaseUid, emailVerified, go, phase]);
+  }, [firebaseUid, emailVerified, sessionAuthorized, purpose, go, phase]);
 
   // -------------------------------------------------------------------------
   // Auto-request an OTP on first mount (if signed in and unverified).
@@ -109,7 +135,7 @@ export function OTPVerify() {
     setError(undefined);
     setErrorCode(undefined);
     try {
-      const res = await services.auth.requestVerificationOtp();
+      const res = await services.auth.requestVerificationOtp(purpose);
       if (res.ok && res.data) {
         if (res.data.sent) {
           setCooldown(RESEND_COOLDOWN_SECONDS);
@@ -136,21 +162,28 @@ export function OTPVerify() {
       toast({ title: "Network error", variant: "destructive" });
     }
     setSending(false);
-  }, []);
+  }, [purpose]);
 
   useEffect(() => {
-    if (!firebaseUid || emailVerified) return;
+    if (!firebaseUid) return;
+    // Skip the auto-request if the OTP goal is already met:
+    //   registration: emailVerified is true (registration OTP already done).
+    //   signin:       sessionAuthorized is true (sign-in OTP already done,
+    //                 grant valid for this auth_time).
+    if (purpose === "registration" && emailVerified) return;
+    if (purpose === "signin" && sessionAuthorized) return;
     // Prevent the StrictMode double-mount from firing a duplicate request.
-    // The Register flow already sent an OTP; this auto-request is for the
-    // Login-as-unverified flow where no OTP has been sent yet. The Worker's
-    // 60s cooldown handles the duplicate gracefully (returns the countdown,
-    // not an error), but the extra request still consumes a rate-limit slot.
+    // The Login/Register flow already sent an OTP; this auto-request is for
+    // the case where no OTP has been sent yet (e.g. session gate fired after
+    // a page refresh with a stale/missing grant). The Worker's 60s cooldown
+    // handles the duplicate gracefully (returns the countdown, not an error),
+    // but the extra request still consumes a rate-limit slot.
     if (initialRequestMade.current) return;
     initialRequestMade.current = true;
     let cancelled = false;
     (async () => {
       // First await defers all setState — avoids synchronous setState in effect.
-      const res = await services.auth.requestVerificationOtp();
+      const res = await services.auth.requestVerificationOtp(purpose);
       if (cancelled) return;
       if (res.ok && res.data) {
         if (res.data.sent) {
@@ -164,7 +197,7 @@ export function OTPVerify() {
       }
     })();
     return () => { cancelled = true; };
-  }, [firebaseUid, emailVerified]);
+  }, [firebaseUid, emailVerified, sessionAuthorized, purpose]);
 
   // -------------------------------------------------------------------------
   // Countdown timer for the resend cooldown.
@@ -209,6 +242,7 @@ export function OTPVerify() {
       const res = await services.auth.verifyOtp({
         userId: firebaseUid || "",
         otpCode: otp,
+        purpose,
       });
       if (res.ok && res.data?.verified) {
         setPhase("syncing");
@@ -293,13 +327,13 @@ export function OTPVerify() {
   // -------------------------------------------------------------------------
   // Syncing → success transition.
   // Derived during render (NOT in an effect) to avoid set-state-in-effect.
-  // When the auth store's emailVerified flips to true while we're syncing,
-  // the effective phase becomes "success" and the render shows the success UI.
-  // The safety timeout below flips the base phase to "success" so the redirect
-  // effect (emailVerified → /dashboard) fires reliably even if onAuthStateChanged
-  // is slow to propagate.
+  // For registration, the success state is reached when emailVerified flips
+  // to true. For signin, when sessionAuthorized flips to true. The safety
+  // timeout below flips the base phase to "success" so the redirect effect
+  // fires reliably even if onAuthStateChanged is slow to propagate.
   // -------------------------------------------------------------------------
-  const effectivePhase: Phase = phase === "syncing" && emailVerified ? "success" : phase;
+  const otpGoalMet = purpose === "registration" ? emailVerified : sessionAuthorized;
+  const effectivePhase: Phase = phase === "syncing" && otpGoalMet ? "success" : phase;
 
   // Safety timeout: if syncing takes longer than 6s (e.g. onAuthStateChanged
   // didn't fire), flip the base phase to success — the Worker DID set the flag,
@@ -378,9 +412,13 @@ export function OTPVerify() {
               <CheckCircle2 className="size-9 text-emerald-600" />
             </div>
             <div className="space-y-2">
-              <h2 className="text-2xl font-bold tracking-tight">Email verified</h2>
+              <h2 className="text-2xl font-bold tracking-tight">
+                {purpose === "registration" ? "Email verified" : "Identity confirmed"}
+              </h2>
               <p className="text-sm text-muted-foreground">
-                Your OceanSky Bank account is now verified. Taking you to your dashboard…
+                {purpose === "registration"
+                  ? "Your OceanSky Bank account is now verified. Taking you to your dashboard…"
+                  : "Your session is now secure. Taking you to your dashboard…"}
               </p>
             </div>
             <Button onClick={() => go("/dashboard")} className="w-full" size="lg">

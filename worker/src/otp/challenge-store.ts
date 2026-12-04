@@ -47,6 +47,7 @@
 import { FirestoreClient, toFirestoreValue } from "../firestore-rest";
 import { hashOtp, verifyOtpHash, OTP_CONFIG } from "./otp";
 import { withRetry } from "./retry";
+import type { SessionPurpose } from "./session-grant";
 
 const COLLECTION = "bank/data/otp-challenges";
 
@@ -61,6 +62,8 @@ export interface ChallengeRecord {
   lastSentAt: number;
   attempts: number;
   status: ChallengeStatus;
+  purpose: SessionPurpose; // "registration" or "signin" — prevents cross-purpose reuse
+  authTime: number; // Firebase auth_time from the verified token — binds the challenge to the authentication event
 }
 
 export interface IssueResult {
@@ -95,6 +98,7 @@ function docPath(uid: string): string {
 
 function decodeChallenge(data: Record<string, unknown> | null): ChallengeRecord | null {
   if (!data) return null;
+  const purpose = String(data.purpose ?? "registration");
   return {
     uid: String(data.uid ?? ""),
     emailNormalized: String(data.emailNormalized ?? ""),
@@ -104,6 +108,8 @@ function decodeChallenge(data: Record<string, unknown> | null): ChallengeRecord 
     lastSentAt: Number(data.lastSentAt ?? 0),
     attempts: Number(data.attempts ?? 0),
     status: (data.status as ChallengeStatus) ?? "active",
+    purpose: (purpose === "signin" ? "signin" : "registration") as SessionPurpose,
+    authTime: Number(data.authTime ?? 0),
   };
 }
 
@@ -117,6 +123,8 @@ function encodeChallenge(rec: ChallengeRecord): Record<string, unknown> {
     lastSentAt: rec.lastSentAt,
     attempts: rec.attempts,
     status: rec.status,
+    purpose: rec.purpose,
+    authTime: rec.authTime,
   };
 }
 
@@ -140,13 +148,20 @@ export async function issueChallenge(
   firestore: FirestoreClient,
   uid: string,
   email: string,
-  secret: string
+  secret: string,
+  purpose: SessionPurpose,
+  authTime: number
 ): Promise<IssueResult> {
   // The transactional body is wrapped with withRetry so that a 409 ABORTED
   // (contention with a concurrent verify/send for the same UID) triggers a
   // fresh transaction that re-reads the latest challenge state. This does NOT
   // weaken the cooldown or single-use protection — each retry sees the
   // latest document and re-validates all preconditions.
+  //
+  // SECURITY: The `authTime` parameter is derived from the verified Firebase
+  // token's auth_time claim. It binds this challenge to the specific
+  // authentication event, so a challenge issued during one sign-in cannot be
+  // verified using a token from a different sign-in (different auth_time).
   return withRetry(async () => {
     const normalized = normalizeEmail(email);
     const tx = await firestore.beginTransaction();
@@ -156,7 +171,7 @@ export async function issueChallenge(
     const existingRec = decodeChallenge(existing.data ?? null);
 
     const t = nowMs();
-    if (existingRec && existingRec.status === "active" && t - existingRec.lastSentAt < OTP_CONFIG.RESEND_COOLDOWN_MS) {
+    if (existingRec && existingRec.status === "active" && existingRec.purpose === purpose && existingRec.authTime === authTime && t - existingRec.lastSentAt < OTP_CONFIG.RESEND_COOLDOWN_MS) {
       // Cooldown — do not issue a new code. The previous one is still valid.
       return {
         ok: false,
@@ -177,6 +192,8 @@ export async function issueChallenge(
       lastSentAt: t,
       attempts: 0,
       status: "active",
+      purpose,
+      authTime,
     };
 
     // overwrite == create-or-replace; a previous active challenge is implicitly
@@ -220,21 +237,23 @@ export async function verifyChallenge(
   firestore: FirestoreClient,
   uid: string,
   submittedOtp: string,
-  secret: string
+  secret: string,
+  expectedPurpose: SessionPurpose,
+  expectedAuthTime: number
 ): Promise<VerifyResult> {
   // The transactional body is wrapped with withRetry so that a 409 ABORTED
   // (contention with a concurrent verify/send for the same UID) triggers a
   // fresh transaction that re-reads the latest challenge state and
   // re-validates all preconditions.
   //
-  // This preserves single-use enforcement: if a concurrent request consumed
-  // the challenge between our read and our commit, our commit aborts (409
-  // because the updateTime precondition fails). The retry re-reads the doc,
-  // sees status "consumed", and returns "already been used" — the OTP cannot
-  // be consumed twice.
-  //
-  // Invalid OTPs and expired codes return normally (as { ok: false }) — they
-  // are NOT retried. Only thrown 409 errors trigger a retry.
+  // SECURITY:
+  //   - The `expectedPurpose` parameter prevents a registration OTP from being
+  //     accepted as a sign-in OTP and vice versa.
+  //   - The `expectedAuthTime` parameter binds verification to the same
+  //     authentication event that issued the challenge. If the challenge was
+  //     issued during a different sign-in (different auth_time), verification
+  //     is rejected WITHOUT consuming the challenge — the challenge remains
+  //     valid for its original auth_time.
   return withRetry(async () => {
     const tx = await firestore.beginTransaction();
     const path = docPath(uid);
@@ -243,6 +262,24 @@ export async function verifyChallenge(
 
     if (!rec) {
       return { ok: false, error: "No active verification code. Request a new one." };
+    }
+
+    // PURPOSE GATE: reject if the challenge purpose doesn't match the expected
+    // purpose. A registration OTP cannot authorize a sign-in and vice versa.
+    // This check does NOT consume the challenge — it returns before the OTP
+    // hash is verified.
+    if (rec.purpose !== expectedPurpose) {
+      return { ok: false, error: "This verification code is not valid for the requested action. Please request a new code." };
+    }
+
+    // AUTH_TIME GATE: reject if the challenge's authTime doesn't match the
+    // verified token's auth_time. This prevents a challenge issued during one
+    // sign-in from being verified with a token from a different sign-in.
+    // This check does NOT consume the challenge — it returns before the OTP
+    // hash is verified, so the challenge remains valid for its original
+    // authentication event.
+    if (rec.authTime !== expectedAuthTime) {
+      return { ok: false, error: "This verification code was issued for a different session. Please request a new code." };
     }
 
     const t = nowMs();

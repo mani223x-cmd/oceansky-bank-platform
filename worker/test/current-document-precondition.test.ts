@@ -26,7 +26,7 @@ vi.mock("../src/google-auth", () => ({
 }));
 
 import { FirestoreClient } from "../src/firestore-rest";
-import { issueChallenge, verifyChallenge } from "../src/otp/challenge-store";
+import { issueChallenge as issueChallengeImpl, verifyChallenge as verifyChallengeImpl } from "../src/otp/challenge-store";
 
 // ---------------------------------------------------------------------------
 // Mock fetch — captures commit payloads so tests can inspect the write objects.
@@ -101,6 +101,34 @@ function makeClient(): FirestoreClient {
 // ===========================================================================
 // 1. The write object NEVER contains "currentUpdate" (the invalid field)
 // ===========================================================================
+
+
+// Test defaults for legacy lifecycle tests.
+// Production OTP functions still require explicit purpose and authTime.
+const TEST_PURPOSE = "registration" as const;
+const TEST_AUTH_TIME = 1700000000;
+
+function issueChallenge(
+  firestore: Parameters<typeof issueChallengeImpl>[0],
+  uid: string,
+  email: string,
+  secret: string,
+  purpose: "registration" | "signin" = TEST_PURPOSE,
+  authTime: number = TEST_AUTH_TIME
+) {
+  return issueChallengeImpl(firestore, uid, email, secret, purpose, authTime);
+}
+
+function verifyChallenge(
+  firestore: Parameters<typeof verifyChallengeImpl>[0],
+  uid: string,
+  otp: string,
+  secret: string,
+  purpose: "registration" | "signin" = TEST_PURPOSE,
+  authTime: number = TEST_AUTH_TIME
+) {
+  return verifyChallengeImpl(firestore, uid, otp, secret, purpose, authTime);
+}
 
 describe("commit write objects — never use currentUpdate", () => {
   it("issueChallenge: no write contains currentUpdate", async () => {
