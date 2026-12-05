@@ -24,12 +24,13 @@ vi.mock("../src/google-auth", () => ({
 }));
 
 import { FirestoreClient } from "../src/firestore-rest";
-import { issueChallenge as issueChallengeImpl, verifyChallenge as verifyChallengeImpl } from "../src/otp/challenge-store";
+import { issueChallenge, verifyChallenge } from "../src/otp/challenge-store";
 import { isContentionError, withRetry } from "../src/otp/retry";
 import { hashOtp, OTP_CONFIG } from "../src/otp/otp";
 import { consumeRateLimit, otpAccountKey, DEFAULT_LIMITS } from "../src/otp/rate-limit";
 
 const SECRET = "test-secret-32-chars-min!!";
+const TEST_AUTH_TIME = Math.floor(Date.now() / 1000);
 
 // ---------------------------------------------------------------------------
 // Contention-aware mock FirestoreClient
@@ -185,8 +186,8 @@ async function makeChallengeData(
     lastSentAt: now,
     attempts: 0,
     status: "active",
-    purpose: TEST_PURPOSE,
-    authTime: TEST_AUTH_TIME,
+      purpose: "registration",
+      authTime: TEST_AUTH_TIME,
     ...overrides,
   };
 }
@@ -194,34 +195,6 @@ async function makeChallengeData(
 // ===========================================================================
 // 1. isContentionError
 // ===========================================================================
-
-
-// Test defaults for legacy lifecycle tests.
-// Production OTP functions still require explicit purpose and authTime.
-const TEST_PURPOSE = "registration" as const;
-const TEST_AUTH_TIME = 1700000000;
-
-function issueChallenge(
-  firestore: Parameters<typeof issueChallengeImpl>[0],
-  uid: string,
-  email: string,
-  secret: string,
-  purpose: "registration" | "signin" = TEST_PURPOSE,
-  authTime: number = TEST_AUTH_TIME
-) {
-  return issueChallengeImpl(firestore, uid, email, secret, purpose, authTime);
-}
-
-function verifyChallenge(
-  firestore: Parameters<typeof verifyChallengeImpl>[0],
-  uid: string,
-  otp: string,
-  secret: string,
-  purpose: "registration" | "signin" = TEST_PURPOSE,
-  authTime: number = TEST_AUTH_TIME
-) {
-  return verifyChallengeImpl(firestore, uid, otp, secret, purpose, authTime);
-}
 
 describe("isContentionError", () => {
   it("returns true for a 409 error (masked format)", () => {
@@ -344,7 +317,7 @@ describe("verifyChallenge — 409 contention retry", () => {
     // Fail the first commit, succeed on the second.
     mock.failCommitsBeforeSuccess = 1;
 
-    const result = await verifyChallenge(asFirestoreClient(mock), "uid-1", otp, SECRET);
+    const result = await verifyChallenge(asFirestoreClient(mock), "uid-1", otp, SECRET, "registration", TEST_AUTH_TIME);
 
     expect(result.ok).toBe(true);
     expect(mock.getCommitCallCount()).toBe(2); // 1 failed + 1 succeeded
@@ -356,7 +329,7 @@ describe("verifyChallenge — 409 contention retry", () => {
     mock.seedChallenge("uid-2", await makeChallengeData("uid-2", otp));
     mock.failCommitsBeforeSuccess = 3;
 
-    const result = await verifyChallenge(asFirestoreClient(mock), "uid-2", otp, SECRET);
+    const result = await verifyChallenge(asFirestoreClient(mock), "uid-2", otp, SECRET, "registration", TEST_AUTH_TIME);
 
     expect(result.ok).toBe(true);
     expect(mock.getCommitCallCount()).toBe(4); // 3 failed + 1 succeeded
@@ -370,7 +343,7 @@ describe("verifyChallenge — 409 contention retry", () => {
     mock.failCommitsBeforeSuccess = 10;
 
     await expect(
-      verifyChallenge(asFirestoreClient(mock), "uid-3", otp, SECRET)
+      verifyChallenge(asFirestoreClient(mock), "uid-3", otp, SECRET, "registration", TEST_AUTH_TIME)
     ).rejects.toThrow("409");
 
     // 4 total attempts (1 initial + 3 retries).
@@ -390,7 +363,7 @@ describe("verifyChallenge — 409 contention retry", () => {
     };
 
     await expect(
-      verifyChallenge(asFirestoreClient(mock), "uid-4", otp, SECRET)
+      verifyChallenge(asFirestoreClient(mock), "uid-4", otp, SECRET, "registration", TEST_AUTH_TIME)
     ).rejects.toThrow("HTTP 400");
 
     // Only 1 attempt — no retry.
@@ -409,11 +382,11 @@ describe("verifyChallenge — concurrent consumption (single-use)", () => {
     mock.seedChallenge("uid-concurrent", await makeChallengeData("uid-concurrent", otp));
 
     // First verify succeeds.
-    const r1 = await verifyChallenge(asFirestoreClient(mock), "uid-concurrent", otp, SECRET);
+    const r1 = await verifyChallenge(asFirestoreClient(mock), "uid-concurrent", otp, SECRET, "registration", TEST_AUTH_TIME);
     expect(r1.ok).toBe(true);
 
     // Second verify with the same OTP must fail — the challenge is consumed.
-    const r2 = await verifyChallenge(asFirestoreClient(mock), "uid-concurrent", otp, SECRET);
+    const r2 = await verifyChallenge(asFirestoreClient(mock), "uid-concurrent", otp, SECRET, "registration", TEST_AUTH_TIME);
     expect(r2.ok).toBe(false);
     expect(r2.error).toMatch(/already been used/i);
   });
@@ -435,7 +408,7 @@ describe("verifyChallenge — concurrent consumption (single-use)", () => {
       }
     };
 
-    const result = await verifyChallenge(asFirestoreClient(mock), "uid-race", otp, SECRET);
+    const result = await verifyChallenge(asFirestoreClient(mock), "uid-race", otp, SECRET, "registration", TEST_AUTH_TIME);
 
     // Our retry re-reads, sees "consumed", and returns "already been used".
     expect(result.ok).toBe(false);
@@ -453,7 +426,7 @@ describe("verifyChallenge — invalid/expired OTP (no retry, unchanged)", () => 
     const otp = "444444";
     mock.seedChallenge("uid-bad", await makeChallengeData("uid-bad", otp));
 
-    const result = await verifyChallenge(asFirestoreClient(mock), "uid-bad", "000000", SECRET);
+    const result = await verifyChallenge(asFirestoreClient(mock), "uid-bad", "000000", SECRET, "registration", TEST_AUTH_TIME);
 
     expect(result.ok).toBe(false);
     expect(result.error).toMatch(/incorrect/i);
@@ -468,12 +441,12 @@ describe("verifyChallenge — invalid/expired OTP (no retry, unchanged)", () => 
     mock.seedChallenge("uid-lock", await makeChallengeData("uid-lock", otp));
 
     for (let i = 0; i < OTP_CONFIG.MAX_ATTEMPTS; i++) {
-      const r = await verifyChallenge(asFirestoreClient(mock), "uid-lock", "000000", SECRET);
+      const r = await verifyChallenge(asFirestoreClient(mock), "uid-lock", "000000", SECRET, "registration", TEST_AUTH_TIME);
       expect(r.ok).toBe(false);
     }
 
     // The 6th attempt must report locked.
-    const r = await verifyChallenge(asFirestoreClient(mock), "uid-lock", otp, SECRET);
+    const r = await verifyChallenge(asFirestoreClient(mock), "uid-lock", otp, SECRET, "registration", TEST_AUTH_TIME);
     expect(r.ok).toBe(false);
     expect(r.error).toMatch(/too many incorrect|locked/i);
   });
@@ -486,7 +459,7 @@ describe("verifyChallenge — invalid/expired OTP (no retry, unchanged)", () => 
       expiresAt: Date.now() - 1000, // expired 1 second ago
     }));
 
-    const result = await verifyChallenge(asFirestoreClient(mock), "uid-exp", otp, SECRET);
+    const result = await verifyChallenge(asFirestoreClient(mock), "uid-exp", otp, SECRET, "registration", TEST_AUTH_TIME);
 
     expect(result.ok).toBe(false);
     expect(result.error).toMatch(/expired/i);
@@ -494,7 +467,7 @@ describe("verifyChallenge — invalid/expired OTP (no retry, unchanged)", () => 
 
   it("rejects when no active challenge exists", async () => {
     const mock = makeMockClient();
-    const result = await verifyChallenge(asFirestoreClient(mock), "uid-none", "123456", SECRET);
+    const result = await verifyChallenge(asFirestoreClient(mock), "uid-none", "123456", SECRET, "registration", TEST_AUTH_TIME);
     expect(result.ok).toBe(false);
     expect(result.error).toMatch(/no active/i);
   });
@@ -504,9 +477,11 @@ describe("verifyChallenge — invalid/expired OTP (no retry, unchanged)", () => 
     const otp = "777777";
     mock.seedChallenge("uid-consumed", await makeChallengeData("uid-consumed", otp, {
       status: "consumed",
+      purpose: "registration",
+      authTime: TEST_AUTH_TIME,
     }));
 
-    const result = await verifyChallenge(asFirestoreClient(mock), "uid-consumed", otp, SECRET);
+    const result = await verifyChallenge(asFirestoreClient(mock), "uid-consumed", otp, SECRET, "registration", TEST_AUTH_TIME);
     expect(result.ok).toBe(false);
     expect(result.error).toMatch(/already been used/i);
   });
@@ -521,7 +496,7 @@ describe("issueChallenge — 409 contention retry", () => {
     const mock = makeMockClient();
     mock.failCommitsBeforeSuccess = 1;
 
-    const result = await issueChallenge(asFirestoreClient(mock), "uid-issue", "user@example.com", SECRET);
+    const result = await issueChallenge(asFirestoreClient(mock), "uid-issue", "user@example.com", SECRET, "registration", TEST_AUTH_TIME);
 
     expect(result.ok).toBe(true);
     expect(result.otp).toMatch(/^\d{6}$/);
@@ -533,7 +508,7 @@ describe("issueChallenge — 409 contention retry", () => {
     mock.failCommitsBeforeSuccess = 10;
 
     await expect(
-      issueChallenge(asFirestoreClient(mock), "uid-issue-exhaust", "user@example.com", SECRET)
+      issueChallenge(asFirestoreClient(mock), "uid-issue-exhaust", "user@example.com", SECRET, "registration", TEST_AUTH_TIME)
     ).rejects.toThrow("409");
 
     expect(mock.getCommitCallCount()).toBe(4); // 1 + 3 retries
@@ -602,7 +577,7 @@ describe("retry transaction freshness", () => {
       return tx;
     };
 
-    await verifyChallenge(asFirestoreClient(mock), "uid-fresh", otp, SECRET);
+    await verifyChallenge(asFirestoreClient(mock), "uid-fresh", otp, SECRET, "registration", TEST_AUTH_TIME);
 
     // 3 beginTransaction calls (1 initial + 2 retries) with 3 DIFFERENT tx IDs.
     expect(txIds.length).toBe(3);

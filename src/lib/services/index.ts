@@ -146,6 +146,7 @@ interface SendOtpResult {
 
 interface VerifyOtpSuccess {
   verified: boolean;
+  sessionSecret?: string;
 }
 
 interface CheckSessionResult {
@@ -159,6 +160,13 @@ export const authService = {
   async login(email: string, password: string): Promise<ServiceResult<{ userId: string; emailVerified: boolean; requiresOtp: boolean }>> {
     try {
       const cred = await signInWithEmailAndPassword(auth, email.trim(), password);
+      // ALWAYS clear any previous session authorization and secret BEFORE
+      // requesting a fresh signin OTP. This ensures that even if the previous
+      // session's secret is still in sessionStorage (e.g. the user refreshed
+      // after a previous login but before logging out), it cannot leak into
+      // the new session. The new OTP verification will set a fresh secret.
+      useAuthStore.getState().setSessionSecret(null);
+      useAuthStore.getState().setSessionAuthorized(false);
       // ALWAYS require a sign-in OTP after a successful Firebase sign-in —
       // even if the user's email is already verified. The Worker creates a
       // session grant bound to the Firebase auth_time after the OTP succeeds.
@@ -281,6 +289,13 @@ export const authService = {
       if (!result.ok || !result.data?.verified) {
         return err(result.error || "Verification failed.", result.code);
       }
+      // Store the per-session secret returned by the Worker. It's kept in
+      // memory only (via the auth store) and sent via the X-OceanSky-Session
+      // header on every protected Worker request. Never persisted to localStorage.
+      if (result.data.sessionSecret) {
+        useAuthStore.getState().setSessionSecret(result.data.sessionSecret);
+        useAuthStore.getState().setSessionAuthorized(true);
+      }
       // Reload the Firebase user + force-refresh the ID token.
       //   registration: the fresh token now carries emailVerified=true.
       //   signin:       the fresh token carries the SAME auth_time (refresh
@@ -316,28 +331,38 @@ export const authService = {
   async checkSession(): Promise<ServiceResult<CheckSessionResult>> {
     const workerUrl = process.env.NEXT_PUBLIC_WORKER_URL;
     if (!workerUrl) {
-      // No Worker configured → treat as not authorized so the OTP screen shows.
       return ok({ authorized: false, purpose: null });
     }
     const authToken = await getAuthToken();
     if (!authToken) {
       return ok({ authorized: false, purpose: null });
     }
+    const sessionSecret = useAuthStore.getState().sessionSecret;
     try {
+      const headers: Record<string, string> = {
+        Authorization: `Bearer ${authToken}`,
+      };
+      if (sessionSecret) {
+        headers["X-OceanSky-Session"] = sessionSecret;
+      }
       const res = await fetch(`${workerUrl}/api/auth/check-session`, {
         method: "GET",
-        headers: {
-          Authorization: `Bearer ${authToken}`,
-        },
+        headers,
       });
       const result = (await res.json()) as ServiceResult<CheckSessionResult>;
       if (result.ok && result.data) {
-        return ok({ authorized: !!result.data.authorized, purpose: result.data.purpose ?? null });
+        const authorized = !!result.data.authorized;
+        useAuthStore.getState().setSessionAuthorized(authorized);
+        if (!authorized) {
+          // Session not valid — clear the stale secret.
+          useAuthStore.getState().setSessionSecret(null);
+        }
+        return ok({ authorized, purpose: result.data.purpose ?? null });
       }
-      // Worker returned an error (e.g. AUTH_NO_TOKEN / AUTH_INVALID_TOKEN).
-      // Treat as not authorized so the OTP screen shows.
+      useAuthStore.getState().setSessionAuthorized(false);
       return ok({ authorized: false, purpose: null });
     } catch {
+      useAuthStore.getState().setSessionAuthorized(false);
       return ok({ authorized: false, purpose: null });
     }
   },
@@ -493,11 +518,40 @@ export const authService = {
   },
 
   async logout(): Promise<ServiceResult<{ ok: true }>> {
+    const workerUrl = process.env.NEXT_PUBLIC_WORKER_URL;
+    const sessionSecret = useAuthStore.getState().sessionSecret;
+    if (workerUrl) {
+      try {
+        const authToken = await getAuthToken();
+        if (authToken) {
+          const headers: Record<string, string> = {
+            Authorization: `Bearer ${authToken}`,
+            "Content-Type": "application/json",
+          };
+          if (sessionSecret) {
+            headers["X-OceanSky-Session"] = sessionSecret;
+          }
+          await fetch(`${workerUrl}/api/auth/sign-out`, {
+            method: "POST",
+            headers,
+          });
+        }
+      } catch {
+        // Network error — non-fatal. Firebase sign-out still proceeds.
+        // The session grant has a 24h TTL and will expire on its own.
+        // The next login's new session secret will overwrite the old grant.
+      }
+    }
+    // Clear the session secret and authorization from the store BEFORE
+    // Firebase sign-out so that even if sign-out fails, the frontend
+    // does not retain an old authorization.
+    useAuthStore.getState().setSessionSecret(null);
+    useAuthStore.getState().setSessionAuthorized(false);
     try {
       await firebaseSignOut(auth);
       return ok({ ok: true as const });
     } catch {
-      return ok({ ok: true as const }); // Always succeed locally
+      return ok({ ok: true as const });
     }
   },
 };
@@ -571,11 +625,16 @@ export const accountService = {
     }
 
     try {
+      const headers: Record<string, string> = {
+        Authorization: `Bearer ${authToken}`,
+      };
+      const sessionSecret = useAuthStore.getState().sessionSecret;
+      if (sessionSecret) {
+        headers["X-OceanSky-Session"] = sessionSecret;
+      }
       const res = await fetch(`${workerUrl}/api/customer/accounts`, {
         method: "GET",
-        headers: {
-          Authorization: `Bearer ${authToken}`,
-        },
+        headers,
       });
 
       const result = await res.json();

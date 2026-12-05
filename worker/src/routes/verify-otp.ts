@@ -185,6 +185,7 @@ export async function handleVerifyOtp(
   //    enforcement is more important than saving the user from requesting a
   //    new code.
   if (purpose === "registration") {
+    // Registration OTP: mark email verified AND create a session grant.
     const marked = await markEmailVerified(env, uid);
     if (!marked.ok) {
       return fail(
@@ -194,13 +195,23 @@ export async function handleVerifyOtp(
         env.ALLOWED_ORIGIN
       );
     }
-  } else {
-    // purpose === "signin" — create the session grant bound to token.authTime.
-    // The grant authorizes protected customer endpoints (e.g. GET /api/customer/accounts).
-    // It's valid until the user signs out + back in (new auth_time → mismatch),
-    // or the 24h TTL elapses.
     try {
-      await createSessionGrant(firestore, token);
+      const result = await createSessionGrant(firestore, token, env.OTP_HASH_SECRET);
+      return ok({ verified: true, sessionSecret: result.rawSecret }, 200, env.ALLOWED_ORIGIN);
+    } catch (err) {
+      console.error("createSessionGrant (registration) failed:", err instanceof Error ? err.message : String(err));
+      return fail(
+        "Unable to authorize your session. Please sign in again.",
+        ErrorCode.OTP_NOT_SENT,
+        500,
+        env.ALLOWED_ORIGIN
+      );
+    }
+  } else {
+    // purpose === "signin" — create the session grant with per-session secret.
+    try {
+      const result = await createSessionGrant(firestore, token, env.OTP_HASH_SECRET);
+      return ok({ verified: true, sessionSecret: result.rawSecret }, 200, env.ALLOWED_ORIGIN);
     } catch (err) {
       console.error("createSessionGrant failed:", err instanceof Error ? err.message : String(err));
       return fail(
@@ -211,10 +222,4 @@ export async function handleVerifyOtp(
       );
     }
   }
-
-  // 5. Success. The frontend will reload the Firebase user + force-refresh the
-  //    ID token. For signin, the fresh token carries the same auth_time (refresh
-  //    doesn't change auth_time), so the grant remains valid. For registration,
-  //    the fresh token now carries emailVerified=true.
-  return ok({ verified: true }, 200, env.ALLOWED_ORIGIN);
 }

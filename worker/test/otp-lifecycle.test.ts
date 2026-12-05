@@ -34,8 +34,8 @@ vi.mock("../src/google-auth", () => ({
 
 import { FirestoreClient } from "../src/firestore-rest";
 import {
-  issueChallenge as issueChallengeImpl,
-  verifyChallenge as verifyChallengeImpl,
+  issueChallenge,
+  verifyChallenge,
 } from "../src/otp/challenge-store";
 import { generateOtp, hashOtp, verifyOtpHash, OTP_CONFIG } from "../src/otp/otp";
 import { consumeRateLimit, otpAccountKey, DEFAULT_LIMITS } from "../src/otp/rate-limit";
@@ -43,6 +43,7 @@ import { isContentionError, withRetry } from "../src/otp/retry";
 import { ErrorCode } from "../src/types";
 
 const SECRET = "test-secret-32-chars-min!!";
+const TEST_AUTH_TIME = Math.floor(Date.now() / 1000);
 
 // ---------------------------------------------------------------------------
 // Mock FirestoreClient with in-memory storage + contention simulation.
@@ -168,6 +169,8 @@ async function seedChallenge(
       lastSentAt: now,
       attempts: 0,
       status: "active",
+      purpose: "registration",
+      authTime: TEST_AUTH_TIME,
       ...overrides,
     },
     updateTime: `ut-seed-${Math.random()}`,
@@ -182,41 +185,13 @@ function getChallenge(mock: MockFirestore, uid: string): Record<string, unknown>
 // 1. Correct OTP successfully verifying the active challenge
 // ===========================================================================
 
-
-// Test defaults for legacy lifecycle tests.
-// Production OTP functions still require explicit purpose and authTime.
-const TEST_PURPOSE = "registration" as const;
-const TEST_AUTH_TIME = 1700000000;
-
-function issueChallenge(
-  firestore: Parameters<typeof issueChallengeImpl>[0],
-  uid: string,
-  email: string,
-  secret: string,
-  purpose: "registration" | "signin" = TEST_PURPOSE,
-  authTime: number = TEST_AUTH_TIME
-) {
-  return issueChallengeImpl(firestore, uid, email, secret, purpose, authTime);
-}
-
-function verifyChallenge(
-  firestore: Parameters<typeof verifyChallengeImpl>[0],
-  uid: string,
-  otp: string,
-  secret: string,
-  purpose: "registration" | "signin" = TEST_PURPOSE,
-  authTime: number = TEST_AUTH_TIME
-) {
-  return verifyChallengeImpl(firestore, uid, otp, secret, purpose, authTime);
-}
-
 describe("OTP lifecycle: correct OTP verification", () => {
   it("a correct OTP verifies successfully and consumes the challenge", async () => {
     const mock = makeClient();
     const otp = "123456";
     await seedChallenge(mock, "uid-1", otp);
 
-    const result = await verifyChallenge(asFs(mock), "uid-1", otp, SECRET);
+    const result = await verifyChallenge(asFs(mock), "uid-1", otp, SECRET, "registration", TEST_AUTH_TIME);
 
     expect(result.ok).toBe(true);
     const challenge = getChallenge(mock, "uid-1");
@@ -225,12 +200,12 @@ describe("OTP lifecycle: correct OTP verification", () => {
 
   it("the OTP returned by issueChallenge verifies successfully", async () => {
     const mock = makeClient();
-    const issue = await issueChallenge(asFs(mock), "uid-2", "user@example.com", SECRET);
+    const issue = await issueChallenge(asFs(mock), "uid-2", "user@example.com", SECRET, "registration", TEST_AUTH_TIME);
 
     expect(issue.ok).toBe(true);
     expect(issue.otp).toBeDefined();
 
-    const result = await verifyChallenge(asFs(mock), "uid-2", issue.otp!, SECRET);
+    const result = await verifyChallenge(asFs(mock), "uid-2", issue.otp!, SECRET, "registration", TEST_AUTH_TIME);
     expect(result.ok).toBe(true);
   });
 });
@@ -244,7 +219,7 @@ describe("OTP lifecycle: incorrect OTP", () => {
     const mock = makeClient();
     await seedChallenge(mock, "uid-3", "123456");
 
-    const result = await verifyChallenge(asFs(mock), "uid-3", "999999", SECRET);
+    const result = await verifyChallenge(asFs(mock), "uid-3", "999999", SECRET, "registration", TEST_AUTH_TIME);
 
     expect(result.ok).toBe(false);
     expect(result.error).toMatch(/incorrect/i);
@@ -268,7 +243,7 @@ describe("OTP lifecycle: expired OTP", () => {
       expiresAt: Date.now() - 1000,
     });
 
-    const result = await verifyChallenge(asFs(mock), "uid-4", otp, SECRET);
+    const result = await verifyChallenge(asFs(mock), "uid-4", otp, SECRET, "registration", TEST_AUTH_TIME);
 
     expect(result.ok).toBe(false);
     expect(result.error).toMatch(/expired/i);
@@ -293,7 +268,7 @@ describe("OTP lifecycle: leading zeros", () => {
     const otp = "004281";
     await seedChallenge(mock, "uid-5", otp);
 
-    const result = await verifyChallenge(asFs(mock), "uid-5", "004281", SECRET);
+    const result = await verifyChallenge(asFs(mock), "uid-5", "004281", SECRET, "registration", TEST_AUTH_TIME);
     expect(result.ok).toBe(true);
   });
 
@@ -313,10 +288,10 @@ describe("OTP lifecycle: leading zeros", () => {
     const mock = makeClient();
     for (let i = 0; i < 50; i++) {
       const uid = `uid-lz-${i}`;
-      const issue = await issueChallenge(asFs(mock), uid, "user@example.com", SECRET);
+      const issue = await issueChallenge(asFs(mock), uid, "user@example.com", SECRET, "registration", TEST_AUTH_TIME);
       if (!issue.ok || !issue.otp) continue;
 
-      const result = await verifyChallenge(asFs(mock), uid, issue.otp, SECRET);
+      const result = await verifyChallenge(asFs(mock), uid, issue.otp, SECRET, "registration", TEST_AUTH_TIME);
       expect(result.ok).toBe(true);
     }
   });
@@ -329,7 +304,7 @@ describe("OTP lifecycle: leading zeros", () => {
 describe("OTP lifecycle: resend invalidation", () => {
   it("issuing a new OTP invalidates the old code", async () => {
     const mock = makeClient();
-    const issue1 = await issueChallenge(asFs(mock), "uid-6", "user@example.com", SECRET);
+    const issue1 = await issueChallenge(asFs(mock), "uid-6", "user@example.com", SECRET, "registration", TEST_AUTH_TIME);
     expect(issue1.ok).toBe(true);
     const otp1 = issue1.otp!;
 
@@ -337,16 +312,16 @@ describe("OTP lifecycle: resend invalidation", () => {
     const doc = mock.docs.get(path);
     if (doc) doc.data.lastSentAt = Date.now() - (OTP_CONFIG.RESEND_COOLDOWN_MS + 1000);
 
-    const issue2 = await issueChallenge(asFs(mock), "uid-6", "user@example.com", SECRET);
+    const issue2 = await issueChallenge(asFs(mock), "uid-6", "user@example.com", SECRET, "registration", TEST_AUTH_TIME);
     expect(issue2.ok).toBe(true);
     const otp2 = issue2.otp!;
 
     if (otp1 !== otp2) {
-      const result = await verifyChallenge(asFs(mock), "uid-6", otp1, SECRET);
+      const result = await verifyChallenge(asFs(mock), "uid-6", otp1, SECRET, "registration", TEST_AUTH_TIME);
       expect(result.ok).toBe(false);
     }
 
-    const result2 = await verifyChallenge(asFs(mock), "uid-6", otp2, SECRET);
+    const result2 = await verifyChallenge(asFs(mock), "uid-6", otp2, SECRET, "registration", TEST_AUTH_TIME);
     expect(result2.ok).toBe(true);
   });
 });
@@ -358,7 +333,7 @@ describe("OTP lifecycle: resend invalidation", () => {
 describe("OTP lifecycle: latest OTP matches active challenge", () => {
   it("the OTP returned by issueChallenge matches the stored hash", async () => {
     const mock = makeClient();
-    const issue = await issueChallenge(asFs(mock), "uid-7", "user@example.com", SECRET);
+    const issue = await issueChallenge(asFs(mock), "uid-7", "user@example.com", SECRET, "registration", TEST_AUTH_TIME);
     expect(issue.ok).toBe(true);
 
     const challenge = getChallenge(mock, "uid-7");
@@ -366,7 +341,7 @@ describe("OTP lifecycle: latest OTP matches active challenge", () => {
     const computedHash = await hashOtp(issue.otp!, SECRET);
     expect(storedHash).toBe(computedHash);
 
-    const result = await verifyChallenge(asFs(mock), "uid-7", issue.otp!, SECRET);
+    const result = await verifyChallenge(asFs(mock), "uid-7", issue.otp!, SECRET, "registration", TEST_AUTH_TIME);
     expect(result.ok).toBe(true);
   });
 
@@ -374,7 +349,7 @@ describe("OTP lifecycle: latest OTP matches active challenge", () => {
     const mock = makeClient();
     mock.failCommitsBeforeSuccess = 2;
 
-    const issue = await issueChallenge(asFs(mock), "uid-8", "user@example.com", SECRET);
+    const issue = await issueChallenge(asFs(mock), "uid-8", "user@example.com", SECRET, "registration", TEST_AUTH_TIME);
     expect(issue.ok).toBe(true);
     expect(issue.otp).toBeDefined();
 
@@ -383,7 +358,7 @@ describe("OTP lifecycle: latest OTP matches active challenge", () => {
     const computedHash = await hashOtp(issue.otp!, SECRET);
     expect(storedHash).toBe(computedHash);
 
-    const result = await verifyChallenge(asFs(mock), "uid-8", issue.otp!, SECRET);
+    const result = await verifyChallenge(asFs(mock), "uid-8", issue.otp!, SECRET, "registration", TEST_AUTH_TIME);
     expect(result.ok).toBe(true);
   });
 });
@@ -395,10 +370,10 @@ describe("OTP lifecycle: latest OTP matches active challenge", () => {
 describe("OTP lifecycle: concurrent resend", () => {
   it("a resend within the cooldown is rejected", async () => {
     const mock = makeClient();
-    const issue1 = await issueChallenge(asFs(mock), "uid-9", "user@example.com", SECRET);
+    const issue1 = await issueChallenge(asFs(mock), "uid-9", "user@example.com", SECRET, "registration", TEST_AUTH_TIME);
     expect(issue1.ok).toBe(true);
 
-    const issue2 = await issueChallenge(asFs(mock), "uid-9", "user@example.com", SECRET);
+    const issue2 = await issueChallenge(asFs(mock), "uid-9", "user@example.com", SECRET, "registration", TEST_AUTH_TIME);
     expect(issue2.ok).toBe(false);
     expect(issue2.cooldownRemainingMs).toBeGreaterThan(0);
   });
@@ -414,10 +389,10 @@ describe("OTP lifecycle: concurrent verification", () => {
     const otp = "789012";
     await seedChallenge(mock, "uid-10", otp);
 
-    const r1 = await verifyChallenge(asFs(mock), "uid-10", otp, SECRET);
+    const r1 = await verifyChallenge(asFs(mock), "uid-10", otp, SECRET, "registration", TEST_AUTH_TIME);
     expect(r1.ok).toBe(true);
 
-    const r2 = await verifyChallenge(asFs(mock), "uid-10", otp, SECRET);
+    const r2 = await verifyChallenge(asFs(mock), "uid-10", otp, SECRET, "registration", TEST_AUTH_TIME);
     expect(r2.ok).toBe(false);
     expect(r2.error).toMatch(/already been used/i);
   });
@@ -434,7 +409,7 @@ describe("OTP lifecycle: 409 retry", () => {
     await seedChallenge(mock, "uid-11", otp);
     mock.failCommitsBeforeSuccess = 1;
 
-    const result = await verifyChallenge(asFs(mock), "uid-11", otp, SECRET);
+    const result = await verifyChallenge(asFs(mock), "uid-11", otp, SECRET, "registration", TEST_AUTH_TIME);
     expect(result.ok).toBe(true);
     expect(mock.getCommitCallCount()).toBe(2);
   });
@@ -452,7 +427,7 @@ describe("OTP lifecycle: retry exhaustion", () => {
     mock.failCommitsBeforeSuccess = 10;
 
     await expect(
-      verifyChallenge(asFs(mock), "uid-12", otp, SECRET)
+      verifyChallenge(asFs(mock), "uid-12", otp, SECRET, "registration", TEST_AUTH_TIME)
     ).rejects.toThrow("409");
 
     expect(mock.getCommitCallCount()).toBe(4);
@@ -469,7 +444,7 @@ describe("OTP lifecycle: single-use enforcement", () => {
     const otp = "112233";
     await seedChallenge(mock, "uid-13", otp, { status: "consumed" });
 
-    const result = await verifyChallenge(asFs(mock), "uid-13", otp, SECRET);
+    const result = await verifyChallenge(asFs(mock), "uid-13", otp, SECRET, "registration", TEST_AUTH_TIME);
     expect(result.ok).toBe(false);
     expect(result.error).toMatch(/already been used/i);
   });
@@ -487,7 +462,7 @@ describe("OTP lifecycle: single-use enforcement", () => {
       }
     };
 
-    const result = await verifyChallenge(asFs(mock), "uid-14", otp, SECRET);
+    const result = await verifyChallenge(asFs(mock), "uid-14", otp, SECRET, "registration", TEST_AUTH_TIME);
     expect(result.ok).toBe(false);
     expect(result.error).toMatch(/already been used/i);
   });
@@ -573,7 +548,7 @@ describe("OTP lifecycle: markEmailVerified failure preserves single-use", () => 
 
     // Verify (consumes the challenge) — simulates the verifyChallenge call
     // that the route makes BEFORE markEmailVerified.
-    const r = await verifyChallenge(asFs(mock), "uid-16", otp, SECRET);
+    const r = await verifyChallenge(asFs(mock), "uid-16", otp, SECRET, "registration", TEST_AUTH_TIME);
     expect(r.ok).toBe(true);
     expect(getChallenge(mock, "uid-16")?.status).toBe("consumed");
 
@@ -589,7 +564,7 @@ describe("OTP lifecycle: markEmailVerified failure preserves single-use", () => 
     await seedChallenge(mock, "uid-17", otp);
 
     // First verify — consumes the challenge.
-    const r1 = await verifyChallenge(asFs(mock), "uid-17", otp, SECRET);
+    const r1 = await verifyChallenge(asFs(mock), "uid-17", otp, SECRET, "registration", TEST_AUTH_TIME);
     expect(r1.ok).toBe(true);
 
     // Simulate markEmailVerified failure (no-op in this mock — the challenge
@@ -597,7 +572,7 @@ describe("OTP lifecycle: markEmailVerified failure preserves single-use", () => 
 
     // Second verify with the SAME code — must fail because the challenge
     // is consumed (single-use enforcement).
-    const r2 = await verifyChallenge(asFs(mock), "uid-17", otp, SECRET);
+    const r2 = await verifyChallenge(asFs(mock), "uid-17", otp, SECRET, "registration", TEST_AUTH_TIME);
     expect(r2.ok).toBe(false);
     expect(r2.error).toMatch(/already been used/i);
   });
@@ -608,7 +583,7 @@ describe("OTP lifecycle: markEmailVerified failure preserves single-use", () => 
     await seedChallenge(mock, "uid-18", otp);
 
     // Verify — consumes.
-    await verifyChallenge(asFs(mock), "uid-18", otp, SECRET);
+    await verifyChallenge(asFs(mock), "uid-18", otp, SECRET, "registration", TEST_AUTH_TIME);
     expect(getChallenge(mock, "uid-18")?.status).toBe("consumed");
 
     // Simulate the passage of time + markEmailVerified failure.
@@ -617,8 +592,8 @@ describe("OTP lifecycle: markEmailVerified failure preserves single-use", () => 
 
     // Even after multiple attempts to verify with the same code, the status
     // stays consumed.
-    await verifyChallenge(asFs(mock), "uid-18", otp, SECRET);
-    await verifyChallenge(asFs(mock), "uid-18", otp, SECRET);
+    await verifyChallenge(asFs(mock), "uid-18", otp, SECRET, "registration", TEST_AUTH_TIME);
+    await verifyChallenge(asFs(mock), "uid-18", otp, SECRET, "registration", TEST_AUTH_TIME);
     expect(getChallenge(mock, "uid-18")?.status).toBe("consumed");
   });
 
@@ -628,7 +603,7 @@ describe("OTP lifecycle: markEmailVerified failure preserves single-use", () => 
     await seedChallenge(mock, "uid-19", otp1);
 
     // Verify — consumes.
-    await verifyChallenge(asFs(mock), "uid-19", otp1, SECRET);
+    await verifyChallenge(asFs(mock), "uid-19", otp1, SECRET, "registration", TEST_AUTH_TIME);
     expect(getChallenge(mock, "uid-19")?.status).toBe("consumed");
 
     // Simulate cooldown elapsed.
@@ -637,17 +612,17 @@ describe("OTP lifecycle: markEmailVerified failure preserves single-use", () => 
     if (doc) doc.data.lastSentAt = Date.now() - (OTP_CONFIG.RESEND_COOLDOWN_MS + 1000);
 
     // Issue a new OTP — this overwrites the consumed challenge.
-    const issue = await issueChallenge(asFs(mock), "uid-19", "user@example.com", SECRET);
+    const issue = await issueChallenge(asFs(mock), "uid-19", "user@example.com", SECRET, "registration", TEST_AUTH_TIME);
     expect(issue.ok).toBe(true);
     expect(issue.otp).toBeDefined();
 
     // The new OTP should verify.
-    const r = await verifyChallenge(asFs(mock), "uid-19", issue.otp!, SECRET);
+    const r = await verifyChallenge(asFs(mock), "uid-19", issue.otp!, SECRET, "registration", TEST_AUTH_TIME);
     expect(r.ok).toBe(true);
 
     // The old OTP should NOT verify (it was consumed and then overwritten).
     if (otp1 !== issue.otp) {
-      const rOld = await verifyChallenge(asFs(mock), "uid-19", otp1, SECRET);
+      const rOld = await verifyChallenge(asFs(mock), "uid-19", otp1, SECRET, "registration", TEST_AUTH_TIME);
       expect(rOld.ok).toBe(false);
     }
   });
@@ -662,7 +637,7 @@ describe("OTP lifecycle: error code classification", () => {
     const mock = makeClient();
     await seedChallenge(mock, "uid-20", "565656");
 
-    const result = await verifyChallenge(asFs(mock), "uid-20", "000000", SECRET);
+    const result = await verifyChallenge(asFs(mock), "uid-20", "000000", SECRET, "registration", TEST_AUTH_TIME);
     expect(result.ok).toBe(false);
     expect(result.error).toMatch(/incorrect/i);
   });
@@ -672,7 +647,7 @@ describe("OTP lifecycle: error code classification", () => {
     const otp = "676767";
     await seedChallenge(mock, "uid-21", otp, { expiresAt: Date.now() - 1000 });
 
-    const result = await verifyChallenge(asFs(mock), "uid-21", otp, SECRET);
+    const result = await verifyChallenge(asFs(mock), "uid-21", otp, SECRET, "registration", TEST_AUTH_TIME);
     expect(result.ok).toBe(false);
     expect(result.error).toMatch(/expired/i);
   });
@@ -682,9 +657,9 @@ describe("OTP lifecycle: error code classification", () => {
     const otp = "898989";
     await seedChallenge(mock, "uid-22", otp);
     for (let i = 0; i < OTP_CONFIG.MAX_ATTEMPTS; i++) {
-      await verifyChallenge(asFs(mock), "uid-22", "000000", SECRET);
+      await verifyChallenge(asFs(mock), "uid-22", "000000", SECRET, "registration", TEST_AUTH_TIME);
     }
-    const result = await verifyChallenge(asFs(mock), "uid-22", otp, SECRET);
+    const result = await verifyChallenge(asFs(mock), "uid-22", otp, SECRET, "registration", TEST_AUTH_TIME);
     expect(result.ok).toBe(false);
     expect(result.error).toMatch(/too many/i);
   });
@@ -694,14 +669,14 @@ describe("OTP lifecycle: error code classification", () => {
     const otp = "909090";
     await seedChallenge(mock, "uid-23", otp, { status: "consumed" });
 
-    const result = await verifyChallenge(asFs(mock), "uid-23", otp, SECRET);
+    const result = await verifyChallenge(asFs(mock), "uid-23", otp, SECRET, "registration", TEST_AUTH_TIME);
     expect(result.ok).toBe(false);
     expect(result.error).toMatch(/already been used/i);
   });
 
   it("no challenge returns an error containing 'no active'", async () => {
     const mock = makeClient();
-    const result = await verifyChallenge(asFs(mock), "uid-none", "123456", SECRET);
+    const result = await verifyChallenge(asFs(mock), "uid-none", "123456", SECRET, "registration", TEST_AUTH_TIME);
     expect(result.ok).toBe(false);
     expect(result.error).toMatch(/no active/i);
   });
@@ -713,7 +688,7 @@ describe("OTP lifecycle: error code classification", () => {
     mock.failCommitsBeforeSuccess = 10;
 
     await expect(
-      verifyChallenge(asFs(mock), "uid-24", otp, SECRET)
+      verifyChallenge(asFs(mock), "uid-24", otp, SECRET, "registration", TEST_AUTH_TIME)
     ).rejects.toThrow("409");
   });
 

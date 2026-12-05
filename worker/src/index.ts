@@ -54,6 +54,7 @@ import { handleVerifyOtp } from "./routes/verify-otp";
 import { handleRequestPasswordReset } from "./routes/request-password-reset";
 import { handleCheckSession } from "./routes/check-session";
 import { handleCreateCustomerProfile } from "./routes/create-customer-profile";
+import { handleSignOut } from "./routes/sign-out";
 
 // Exact-match routes — "METHOD /path" → handler.
 const EXACT_ROUTES: Record<string, (request: Request, env: Env) => Promise<Response>> = {
@@ -71,6 +72,8 @@ const EXACT_ROUTES: Record<string, (request: Request, env: Env) => Promise<Respo
   "GET /api/auth/check-session": handleCheckSession,
   // Customer profile creation (registration flow):
   "POST /api/customer/create-profile": handleCreateCustomerProfile,
+  // Sign-out (revoke session grant):
+  "POST /api/auth/sign-out": handleSignOut,
 };
 
 // Pattern routes — for paths with parameters (e.g., /api/admin/customers/:customerId/accounts).

@@ -61,16 +61,14 @@ export async function verifyCustomer(
 
 /**
  * Verifies a Firebase ID token AND checks that a valid OTP session grant
- * exists for the current auth_time. Used by protected customer endpoints
- * (e.g. GET /api/customer/accounts).
+ * exists for the current auth_time AND that the X-OceanSky-Session header
+ * contains the correct per-session secret. Used by protected customer
+ * endpoints (e.g. GET /api/customer/accounts).
  *
- * If no grant exists, or the grant's authTime doesn't match the token's
- * auth_time (stale session), or the grant is expired, returns 403
- * OTP_SESSION_REQUIRED so the frontend can redirect to the OTP screen.
- *
- * SECURITY: The grant check is SERVER-SIDE. The frontend cannot bypass it
- * by setting a boolean or modifying localStorage. The grant is bound to
- * the Firebase auth_time, which only changes on a fresh sign-in.
+ * SECURITY: The session secret is verified server-side via HMAC comparison.
+ * The frontend cannot bypass it — the raw secret is never stored in Firestore,
+ * only its HMAC hash. An attacker who steals the Firebase token but not the
+ * session secret cannot access protected endpoints.
  */
 export async function verifyCustomerWithSession(
   request: Request,
@@ -81,14 +79,17 @@ export async function verifyCustomerWithSession(
   if ("response" in authResult) return authResult;
   const { token } = authResult;
 
-  // 2. Check the session grant.
+  // 2. Read the X-OceanSky-Session header (the raw per-session secret).
+  const sessionSecret = request.headers.get("X-OceanSky-Session");
+
+  // 3. Check the session grant + session secret.
   const firestore = new FirestoreClient(
     env.FIREBASE_PROJECT_ID,
     env.FIREBASE_CLIENT_EMAIL,
     env.FIREBASE_PRIVATE_KEY
   );
 
-  const grant = await verifySessionGrant(firestore, token);
+  const grant = await verifySessionGrant(firestore, token, sessionSecret, env.OTP_HASH_SECRET);
 
   if (!grant.authorized) {
     return {

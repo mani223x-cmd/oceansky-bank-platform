@@ -32,6 +32,7 @@ vi.mock("../src/google-auth", () => ({
 
 import { FirestoreClient } from "../src/firestore-rest";
 
+const TEST_AUTH_TIME = Math.floor(Date.now() / 1000);
 // ---------------------------------------------------------------------------
 // Mock fetch — captures the request URL and body so tests can assert on the
 // exact document names sent to Firestore.
@@ -299,7 +300,7 @@ describe("challenge-store path construction", () => {
     // issueChallenge will call beginTransaction + getDocInTransaction + commit.
     // The getDocInTransaction call must use a resource name.
     try {
-      await issueChallenge(fs, "uid-alphanumeric-123", "user@example.com", "test-secret-32-chars-min!!", "registration", 1700000000);
+      await issueChallenge(fs, "uid-alphanumeric-123", "user@example.com", "test-secret-32-chars-min!!", "registration", TEST_AUTH_TIME);
     } catch {
       // May throw due to mock — we only care about the captured requests.
     }

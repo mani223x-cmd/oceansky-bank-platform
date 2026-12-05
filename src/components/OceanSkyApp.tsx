@@ -45,6 +45,7 @@ export function OceanSkyApp() {
   const setAuthReady = useAuthStore((s) => s.setAuthReady);
   const setSessionAuthorized = useAuthStore((s) => s.setSessionAuthorized);
   const clearAuth = useAuthStore((s) => s.clearAuth);
+  const restoreSessionSecret = useAuthStore((s) => s.restoreSessionSecret);
 
   // -------------------------------------------------------------------------
   // Firebase action code detection — detect ONCE on mount and store in state.
@@ -107,13 +108,20 @@ export function OceanSkyApp() {
     }
     let cancelled = false;
     (async () => {
+      // Restore the session secret from sessionStorage BEFORE calling
+      // checkSession. This ensures the X-OceanSky-Session header is sent
+      // on the checkSession request so the Worker can verify it. Without
+      // this, a browser refresh would lose the in-memory secret and
+      // checkSession would return authorized: false even though the grant
+      // is still valid in Firestore.
+      restoreSessionSecret();
       const res = await services.auth.checkSession();
       if (cancelled) return;
       const authorized = !!(res.ok && res.data?.authorized);
       setSessionAuthorized(authorized);
     })();
     return () => { cancelled = true; };
-  }, [authReady, firebaseUid, setSessionAuthorized]);
+  }, [authReady, firebaseUid, setSessionAuthorized, restoreSessionSecret]);
 
   // Initialize the hash router.
   useEffect(() => {

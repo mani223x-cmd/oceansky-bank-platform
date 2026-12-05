@@ -17,7 +17,7 @@
 import type { ServiceResult } from "./types";
 
 const ALLOWED_METHODS = "GET, POST, OPTIONS";
-const ALLOWED_HEADERS = "Authorization, Content-Type, X-Idempotency-Key";
+const ALLOWED_HEADERS = "Authorization, Content-Type, X-Idempotency-Key, X-OceanSky-Session";
 const MAX_AGE = "86400"; // 24 hours — preflight cache
 
 /**
