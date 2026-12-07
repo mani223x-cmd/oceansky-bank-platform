@@ -13,22 +13,22 @@ compatibility_flags = ["nodejs_compat"]
 # matched origin in the Access-Control-Allow-Origin response header.
 # Local dev: http://localhost:3000
 # Production: https://oceansky-bank-platform.vercel.app
-# Set BOTH in Cloudflare: "http://localhost:3000,https://oceansky-bank-platform.vercel.app"
-ALLOWED_ORIGIN = "http://localhost:3000,https://oceansky-bank-platform.vercel.app"
+# Set BOTH in Cloudflare: "http://localhost:3000,https://oceansky-bank-platform.vercel.app,https://oceansky-bank-platform-3cu1nuoyu-oceansky1.vercel.app"
+ALLOWED_ORIGIN = "http://localhost:3000,https://oceansky-bank-platform.vercel.app,https://oceansky-bank-platform-3cu1nuoyu-oceansky1.vercel.app"
 FIREBASE_PROJECT_ID = "lard-collective-a3ead"
-# OceanSky app origin â€” used as the continueUrl Firebase bakes into password-
+# OceanSky app origin — used as the continueUrl Firebase bakes into password-
 # reset links so they redirect back into the app's ResetPassword page.
 # Local dev: http://localhost:3000
 # Production: https://oceansky-bank-platform.vercel.app/
 APP_URL = "https://oceansky-bank-platform.vercel.app"
 # Resend sender address. Defaults to onboarding@resend.dev (Resend's testing
-# sender â€” can only deliver to the Resend account owner's email on the free
+# sender — can only deliver to the Resend account owner's email on the free
 # tier). Switch to a verified OceanSky domain (e.g. no-reply@oceanskybank.com)
 # AFTER verifying the domain in the Resend dashboard.
 RESEND_FROM_EMAIL = "onboarding@resend.dev"
 
 # ----------------------------------------------------------------------------
-# Secrets â€” DO NOT put secret values in this file.
+# Secrets — DO NOT put secret values in this file.
 # Set them via the wrangler CLI:
 #
 #   wrangler secret put FIREBASE_CLIENT_EMAIL
@@ -43,7 +43,7 @@ RESEND_FROM_EMAIL = "onboarding@resend.dev"
 #   OTP_HASH_SECRET = "<output of: openssl rand -base64 48>"
 #
 # The service account JSON is downloaded from:
-#   Firebase Console â†’ Project Settings â†’ Service Accounts â†’ Generate new private key
+#   Firebase Console → Project Settings → Service Accounts → Generate new private key
 #
 # RESEND_API_KEY: create a key with "Sending access" at https://resend.com/api-keys.
 # OTP_HASH_SECRET: a high-entropy random string used to HMAC-hash OTP codes before
@@ -52,7 +52,7 @@ RESEND_FROM_EMAIL = "onboarding@resend.dev"
 # ----------------------------------------------------------------------------
 
 # ----------------------------------------------------------------------------
-# Observability (free tier â€” no paid plan required)
+# Observability (free tier — no paid plan required)
 # ----------------------------------------------------------------------------
 [observability]
 enabled = true

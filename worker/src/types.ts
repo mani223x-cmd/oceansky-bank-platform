@@ -44,6 +44,12 @@ export interface VerifiedToken {
   audience: string;
   issuedAt: number;
   expiresAt: number;
+  // auth_time from the Firebase ID token — the time the user LAST
+  // authenticated (signed in with password). Token refreshes do NOT
+  // change auth_time. Only a fresh sign-in produces a new auth_time.
+  // Used to bind OTP session grants to the actual authentication event,
+  // so a stale grant from a previous session cannot authorize a new one.
+  authTime: number;
   // Custom claims (set via setCustomUserClaims)
   admin: boolean;
   role?: string;
@@ -126,9 +132,16 @@ export const ErrorCode = {
   INVALID_EMAIL: "INVALID_EMAIL",
   FIREBASE_ADMIN_FAILED: "FIREBASE_ADMIN_FAILED",
   // The OTP was verified correctly, but the Firebase emailVerified update
-  // failed. The challenge remains consumed to enforce single-use OTP security.
-  // The user must request a new code � NOT be told the code was incorrect.
+  // failed (transient Identity Toolkit error). The challenge was reactivated
+  // so the user can retry with the same code. The frontend should tell the
+  // user "code was correct, please try again" — NOT "incorrect code."
   OTP_VERIFIED_UPDATE_FAILED: "OTP_VERIFIED_UPDATE_FAILED",
+  // Session grant errors
+  OTP_SESSION_REQUIRED: "OTP_SESSION_REQUIRED",
+  OTP_SESSION_EXPIRED: "OTP_SESSION_EXPIRED",
+  OTP_PURPOSE_MISMATCH: "OTP_PURPOSE_MISMATCH",
+  CUSTOMER_PROFILE_EXISTS: "CUSTOMER_PROFILE_EXISTS",
+  CUSTOMER_PROFILE_NOT_FOUND: "CUSTOMER_PROFILE_NOT_FOUND",
 } as const;
 
 export type ErrorCode = typeof ErrorCode[keyof typeof ErrorCode];

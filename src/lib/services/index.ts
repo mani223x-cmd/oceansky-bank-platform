@@ -146,15 +146,45 @@ interface SendOtpResult {
 
 interface VerifyOtpSuccess {
   verified: boolean;
+  sessionSecret?: string;
 }
 
+interface CheckSessionResult {
+  authorized: boolean;
+  purpose?: string | null;
+}
+
+type OtpPurpose = "registration" | "signin";
+
 export const authService = {
-  async login(email: string, password: string): Promise<ServiceResult<{ userId: string; emailVerified: boolean }>> {
+  async login(email: string, password: string): Promise<ServiceResult<{ userId: string; emailVerified: boolean; requiresOtp: boolean }>> {
     try {
       const cred = await signInWithEmailAndPassword(auth, email.trim(), password);
+      // ALWAYS clear any previous session authorization and secret BEFORE
+      // requesting a fresh signin OTP. This ensures that even if the previous
+      // session's secret is still in sessionStorage (e.g. the user refreshed
+      // after a previous login but before logging out), it cannot leak into
+      // the new session. The new OTP verification will set a fresh secret.
+      useAuthStore.getState().setSessionSecret(null);
+      useAuthStore.getState().setSessionAuthorized(false);
+      // ALWAYS require a sign-in OTP after a successful Firebase sign-in —
+      // even if the user's email is already verified. The Worker creates a
+      // session grant bound to the Firebase auth_time after the OTP succeeds.
+      // A fresh sign-in produces a new auth_time, so any previous grant is
+      // invalidated and a fresh OTP is required.
+      //
+      // The caller (Login.tsx) navigates to /otp with purpose "signin".
+      // We do NOT navigate here — the caller decides the route.
+      try {
+        await this.requestVerificationOtp("signin");
+      } catch {
+        // Non-fatal — the OTP screen offers a resend. The user is signed in
+        // to Firebase; the OTP screen will retry the send.
+      }
       return ok({
         userId: cred.user.uid,
         emailVerified: cred.user.emailVerified,
+        requiresOtp: true,
       });
     } catch (e) {
       const code = (e as { code?: string }).code || "";
@@ -176,13 +206,17 @@ export const authService = {
    * user's email via the Worker + Resend. The 60-second resend cooldown is
    * enforced server-side. Returns cooldownSeconds when a recent send is still
    * active so the UI can display a countdown.
+   *
+   * The `purpose` selects whether this OTP is for registration (marks
+   * emailVerified) or signin (creates a session grant). Defaults to
+   * "registration" for backwards-compat.
    */
-  async sendVerificationEmail(): Promise<ServiceResult<SendOtpResult>> {
-    return this.requestVerificationOtp();
+  async sendVerificationEmail(purpose: OtpPurpose = "registration"): Promise<ServiceResult<SendOtpResult>> {
+    return this.requestVerificationOtp(purpose);
   },
 
   /** Alias for sendVerificationEmail — same Worker endpoint. */
-  async requestVerificationOtp(): Promise<ServiceResult<SendOtpResult>> {
+  async requestVerificationOtp(purpose: OtpPurpose = "registration"): Promise<ServiceResult<SendOtpResult>> {
     const workerUrl = process.env.NEXT_PUBLIC_WORKER_URL;
     if (!workerUrl) {
       return err(
@@ -201,6 +235,7 @@ export const authService = {
           Authorization: `Bearer ${authToken}`,
           "Content-Type": "application/json",
         },
+        body: JSON.stringify({ purpose }),
       });
       const result = (await res.json()) as ServiceResult<SendOtpResult>;
       return result;
@@ -210,20 +245,28 @@ export const authService = {
   },
 
   /** Alias for resend — same Worker endpoint (cooldown enforced server-side). */
-  async resendVerificationOtp(): Promise<ServiceResult<SendOtpResult>> {
-    return this.requestVerificationOtp();
+  async resendVerificationOtp(purpose: OtpPurpose = "registration"): Promise<ServiceResult<SendOtpResult>> {
+    return this.requestVerificationOtp(purpose);
   },
 
   /**
-   * Verifies a six-digit OTP submitted by the authenticated user. The Worker
-   * validates the OTP AND marks the Firebase user's email as verified. On
-   * success, the frontend reloads the Firebase user + force-refreshes the ID
-   * token so onAuthStateChanged fires with emailVerified=true and the auth
-   * store syncs.
+   * Verifies a six-digit OTP submitted by the authenticated user.
    *
-   * The frontend NEVER declares the account verified independently.
+   * For purpose "registration": the Worker validates the OTP AND marks the
+   * Firebase user's email as verified.
+   *
+   * For purpose "signin": the Worker validates the OTP AND creates a session
+   * grant bound to the Firebase auth_time. The grant authorizes protected
+   * customer endpoints (GET /api/customer/accounts, etc.) until the user
+   * signs out + back in (new auth_time → grant mismatch → fresh OTP) or the
+   * 24h grant TTL elapses.
+   *
+   * In both cases, the frontend then reloads the Firebase user + force-
+   * refreshes the ID token. For signin, the fresh token carries the SAME
+   * auth_time (refresh doesn't change auth_time), so the grant remains
+   * valid and the session is authorized.
    */
-  async verifyOtp(payload: { userId: string; otpCode: string }): Promise<ServiceResult<{ userId: string; verified: boolean }>> {
+  async verifyOtp(payload: { userId: string; otpCode: string; purpose: OtpPurpose }): Promise<ServiceResult<{ userId: string; verified: boolean }>> {
     const workerUrl = process.env.NEXT_PUBLIC_WORKER_URL;
     if (!workerUrl) {
       return err("The secure verification service is not configured.", "SERVICE_NOT_CONFIGURED");
@@ -232,6 +275,7 @@ export const authService = {
     if (!authToken) {
       return err("You must be signed in to verify a code.", "AUTH_NOT_SIGNED_IN");
     }
+    const purpose: OtpPurpose = payload.purpose;
     try {
       const res = await fetch(`${workerUrl}/api/auth/verify-otp`, {
         method: "POST",
@@ -239,15 +283,24 @@ export const authService = {
           Authorization: `Bearer ${authToken}`,
           "Content-Type": "application/json",
         },
-        body: JSON.stringify({ otp: payload.otpCode.trim() }),
+        body: JSON.stringify({ otp: payload.otpCode.trim(), purpose }),
       });
       const result = (await res.json()) as ServiceResult<VerifyOtpSuccess>;
       if (!result.ok || !result.data?.verified) {
         return err(result.error || "Verification failed.", result.code);
       }
-      // The Worker has updated Firebase's emailVerified flag. Reload the
-      // Firebase user + force-refresh the ID token so onAuthStateChanged
-      // fires with the updated emailVerified=true. The auth store will sync.
+      // Store the per-session secret returned by the Worker. It's kept in
+      // memory only (via the auth store) and sent via the X-OceanSky-Session
+      // header on every protected Worker request. Never persisted to localStorage.
+      if (result.data.sessionSecret) {
+        useAuthStore.getState().setSessionSecret(result.data.sessionSecret);
+        useAuthStore.getState().setSessionAuthorized(true);
+      }
+      // Reload the Firebase user + force-refresh the ID token.
+      //   registration: the fresh token now carries emailVerified=true.
+      //   signin:       the fresh token carries the SAME auth_time (refresh
+      //                 doesn't change it), so the Worker-created session
+      //                 grant remains valid for this token.
       try {
         const user = auth.currentUser;
         if (user) {
@@ -255,12 +308,107 @@ export const authService = {
           await firebaseGetIdToken(user, true);
         }
       } catch {
-        // Non-fatal — the Worker already set emailVerified. The next
-        // onAuthStateChanged fire (or a manual refresh) will pick it up.
+        // Non-fatal — the Worker already did its part (markEmailVerified or
+        // createSessionGrant). The next onAuthStateChanged fire (or a manual
+        // refresh) will pick it up.
       }
       return ok({ userId: payload.userId, verified: true });
     } catch {
       return err("Unable to reach the verification service.", "NETWORK_ERROR");
+    }
+  },
+
+  /**
+   * Checks whether the authenticated user has a valid OTP session grant
+   * for the current Firebase auth_time. Called by OceanSkyApp after
+   * authReady becomes true to decide whether to render the customer
+   * dashboard (authorized) or the OTP screen (not authorized).
+   *
+   * Returns { authorized: true } if a valid grant exists; { authorized: false }
+   * if no grant, a stale grant (auth_time mismatch from a fresh sign-in),
+   * or an expired grant (>24h).
+   */
+  async checkSession(): Promise<ServiceResult<CheckSessionResult>> {
+    const workerUrl = process.env.NEXT_PUBLIC_WORKER_URL;
+    if (!workerUrl) {
+      return ok({ authorized: false, purpose: null });
+    }
+    const authToken = await getAuthToken();
+    if (!authToken) {
+      return ok({ authorized: false, purpose: null });
+    }
+    const sessionSecret = useAuthStore.getState().sessionSecret;
+    try {
+      const headers: Record<string, string> = {
+        Authorization: `Bearer ${authToken}`,
+      };
+      if (sessionSecret) {
+        headers["X-OceanSky-Session"] = sessionSecret;
+      }
+      const res = await fetch(`${workerUrl}/api/auth/check-session`, {
+        method: "GET",
+        headers,
+      });
+      const result = (await res.json()) as ServiceResult<CheckSessionResult>;
+      if (result.ok && result.data) {
+        const authorized = !!result.data.authorized;
+        useAuthStore.getState().setSessionAuthorized(authorized);
+        if (!authorized) {
+          // Session not valid — clear the stale secret.
+          useAuthStore.getState().setSessionSecret(null);
+        }
+        return ok({ authorized, purpose: result.data.purpose ?? null });
+      }
+      useAuthStore.getState().setSessionAuthorized(false);
+      return ok({ authorized: false, purpose: null });
+    } catch {
+      useAuthStore.getState().setSessionAuthorized(false);
+      return ok({ authorized: false, purpose: null });
+    }
+  },
+
+  /**
+   * Creates the customer profile document + starter savings account via the
+   * Worker. Called from the registration flow right after createUserWithEmail
+   * and Password. Idempotent — a retried POST does not create duplicates.
+   *
+   * The Worker uses a Firestore transaction with exists:false precondition
+   * for the profile, and a queryByField(ownerUid) check for the account.
+   */
+  async createCustomerProfile(payload: {
+    firstName: string;
+    lastName: string;
+    email: string;
+    phone: string;
+  }): Promise<ServiceResult<{ profile: unknown; account: unknown | null }>> {
+    const workerUrl = process.env.NEXT_PUBLIC_WORKER_URL;
+    if (!workerUrl) {
+      // No Worker configured → return success with the payload as a mock
+      // profile so the registration flow can proceed to the OTP screen.
+      return ok({ profile: payload, account: null });
+    }
+    const authToken = await getAuthToken();
+    if (!authToken) {
+      return err("You must be signed in to create your profile.", "AUTH_NOT_SIGNED_IN");
+    }
+    try {
+      const res = await fetch(`${workerUrl}/api/customer/create-profile`, {
+        method: "POST",
+        headers: {
+          Authorization: `Bearer ${authToken}`,
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({
+          firstName: payload.firstName.trim(),
+          lastName: payload.lastName.trim(),
+          email: payload.email.trim().toLowerCase(),
+          phone: payload.phone.trim(),
+        }),
+      });
+      const result = (await res.json()) as ServiceResult<{ profile: unknown; account: unknown | null }>;
+      return result;
+    } catch {
+      return err("Unable to reach the secure processing service.", "NETWORK_ERROR");
     }
   },
 
@@ -273,45 +421,29 @@ export const authService = {
   }): Promise<ServiceResult<{ userId: string; emailVerified: boolean }>> {
     try {
       const cred = await createUserWithEmailAndPassword(auth, payload.email.trim(), payload.password);
-      // Store the customer profile in the mock db (will be migrated to Firestore
-      // in a subsequent phase). The Firebase UID is the source of truth.
-      const newUser: User = {
-        id: cred.user.uid,
-        firstName: payload.firstName,
-        lastName: payload.lastName,
-        email: payload.email.trim(),
-        phone: payload.phone,
-        status: "pending",
-        tier: "standard",
-        createdAt: new Date().toISOString(),
-        kycVerified: false,
-        nationality: "United States",
-      };
-      db.users.push(newUser);
-      // Create a starter account
-      const account: Account = {
-        id: nextId("acc"),
-        userId: newUser.id,
-        accountNumber: String(Math.floor(1000000000 + Math.random() * 8999999999)),
-        accountType: "savings",
-        currency: "USD",
-        balance: 0,
-        availableBalance: 0,
-        status: "active",
-        openedAt: new Date().toISOString(),
-        interestRatePct: 4.0,
-      };
-      db.accounts.push(account);
-
-      // Trigger the OceanSky-branded OTP email via the Worker + Resend.
-      // The user is NOT email-verified until they enter the OTP. Non-fatal
-      // if the send fails — the OTP screen offers a resend.
+      // Create the persistent customer profile + starter account via the
+      // Worker. The Firebase UID is the source of truth — the Worker uses the
+      // verified token's uid as the profile document ID. Idempotent: a retried
+      // POST returns the existing profile.
       try {
-        await this.requestVerificationOtp();
+        await this.createCustomerProfile({
+          firstName: payload.firstName,
+          lastName: payload.lastName,
+          email: payload.email.trim(),
+          phone: payload.phone,
+        });
+      } catch {
+        // Non-fatal — the user is created in Firebase. The OTP screen will
+        // proceed; the profile can be created on a subsequent call.
+      }
+      // Trigger the OceanSky-branded registration OTP email via the Worker +
+      // Resend. The user is NOT email-verified until they enter the OTP.
+      // Non-fatal if the send fails — the OTP screen offers a resend.
+      try {
+        await this.requestVerificationOtp("registration");
       } catch {
         // surfaced on the OTP screen via resend
       }
-
       return ok({
         userId: cred.user.uid,
         emailVerified: false, // New users are never verified immediately
@@ -386,11 +518,40 @@ export const authService = {
   },
 
   async logout(): Promise<ServiceResult<{ ok: true }>> {
+    const workerUrl = process.env.NEXT_PUBLIC_WORKER_URL;
+    const sessionSecret = useAuthStore.getState().sessionSecret;
+    if (workerUrl) {
+      try {
+        const authToken = await getAuthToken();
+        if (authToken) {
+          const headers: Record<string, string> = {
+            Authorization: `Bearer ${authToken}`,
+            "Content-Type": "application/json",
+          };
+          if (sessionSecret) {
+            headers["X-OceanSky-Session"] = sessionSecret;
+          }
+          await fetch(`${workerUrl}/api/auth/sign-out`, {
+            method: "POST",
+            headers,
+          });
+        }
+      } catch {
+        // Network error — non-fatal. Firebase sign-out still proceeds.
+        // The session grant has a 24h TTL and will expire on its own.
+        // The next login's new session secret will overwrite the old grant.
+      }
+    }
+    // Clear the session secret and authorization from the store BEFORE
+    // Firebase sign-out so that even if sign-out fails, the frontend
+    // does not retain an old authorization.
+    useAuthStore.getState().setSessionSecret(null);
+    useAuthStore.getState().setSessionAuthorized(false);
     try {
       await firebaseSignOut(auth);
       return ok({ ok: true as const });
     } catch {
-      return ok({ ok: true as const }); // Always succeed locally
+      return ok({ ok: true as const });
     }
   },
 };
@@ -464,11 +625,16 @@ export const accountService = {
     }
 
     try {
+      const headers: Record<string, string> = {
+        Authorization: `Bearer ${authToken}`,
+      };
+      const sessionSecret = useAuthStore.getState().sessionSecret;
+      if (sessionSecret) {
+        headers["X-OceanSky-Session"] = sessionSecret;
+      }
       const res = await fetch(`${workerUrl}/api/customer/accounts`, {
         method: "GET",
-        headers: {
-          Authorization: `Bearer ${authToken}`,
-        },
+        headers,
       });
 
       const result = await res.json();

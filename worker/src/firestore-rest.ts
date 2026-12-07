@@ -476,6 +476,25 @@ export class FirestoreClient {
   }
 
   /**
+   * Deletes a document by its relative path. Uses a non-transactional
+   * DELETE request. Best-effort — if the document doesn't exist, the
+   * 404 is silently ignored.
+   */
+  async deleteDoc(path: string): Promise<void> {
+    const url = `${documentsUrl(this.projectId)}/${path}`;
+    const res = await fetch(url, {
+      method: "DELETE",
+      headers: await this.authHeaders(),
+    });
+    // 404 is OK — the document doesn't exist (already deleted).
+    if (res.status === 404) return;
+    if (!res.ok) {
+      const errorBody = await res.text();
+      throw maskFirestoreError("deleteDoc", res.status, errorBody);
+    }
+  }
+
+  /**
    * Returns the Firestore document resource name for a relative path.
    * Used by commit writes (writes[].update.name) and batchGet (documents[]).
    * The resource name format is:

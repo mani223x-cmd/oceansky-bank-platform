@@ -5,6 +5,7 @@ import { useRouterStore } from "@/lib/router";
 import { useAuthStore } from "@/lib/store/auth.store";
 import { auth } from "@/lib/firebase";
 import { onAuthStateChanged } from "firebase/auth";
+import { services } from "@/lib/services";
 import { CustomerApp } from "@/components/customer/CustomerApp";
 import { AdminApp } from "@/components/admin/AdminApp";
 import { Login } from "@/components/customer/auth/Login";
@@ -32,16 +33,19 @@ import { resolveCustomerRoute, isAuthView } from "@/lib/auth/gate";
  * - This prevents premature unmounting of action-code child components
  */
 export function OceanSkyApp() {
-  const { portal, view, init, go } = useRouterStore();
+  const { portal, view, params, init, go } = useRouterStore();
   const firebaseUid = useAuthStore((s) => s.firebaseUid);
   const emailVerified = useAuthStore((s) => s.emailVerified);
   const user = useAuthStore((s) => s.user);
   const admin = useAuthStore((s) => s.admin);
   const isAdmin = useAuthStore((s) => s.isAdmin);
   const authReady = useAuthStore((s) => s.authReady);
+  const sessionAuthorized = useAuthStore((s) => s.sessionAuthorized);
   const setFirebaseAuth = useAuthStore((s) => s.setFirebaseAuth);
   const setAuthReady = useAuthStore((s) => s.setAuthReady);
+  const setSessionAuthorized = useAuthStore((s) => s.setSessionAuthorized);
   const clearAuth = useAuthStore((s) => s.clearAuth);
+  const restoreSessionSecret = useAuthStore((s) => s.restoreSessionSecret);
 
   // -------------------------------------------------------------------------
   // Firebase action code detection — detect ONCE on mount and store in state.
@@ -66,6 +70,10 @@ export function OceanSkyApp() {
 
   // -------------------------------------------------------------------------
   // onAuthStateChanged — the single source of truth for auth state.
+  // When firebaseUid changes, reset sessionAuthorized and re-derive it from
+  // the Worker (GET /api/auth/check-session). A fresh sign-in produces a new
+  // auth_time, so the previous grant is invalidated and a fresh sign-in OTP
+  // is required.
   // -------------------------------------------------------------------------
   useEffect(() => {
     const unsubscribe = onAuthStateChanged(auth, (fbUser) => {
@@ -79,6 +87,41 @@ export function OceanSkyApp() {
 
     return () => unsubscribe();
   }, [setFirebaseAuth, clearAuth, setAuthReady]);
+
+  // -------------------------------------------------------------------------
+  // After authReady becomes true AND a Firebase user is signed in, call the
+  // Worker's check-session endpoint to determine sessionAuthorized. The
+  // Worker checks whether a valid OTP session grant exists for the current
+  // auth_time. This runs:
+  //   - once on app boot (after onAuthStateChanged fires),
+  //   - again whenever firebaseUid changes (e.g. after sign-in).
+  // The result drives the customer dashboard gate: authorized → CustomerApp,
+  // not authorized → OTPVerify (sign-in OTP required).
+  //
+  // The first `await` defers all setState — avoids the react-hooks/set-state-
+  // in-effect rule.
+  // -------------------------------------------------------------------------
+  useEffect(() => {
+    if (!authReady || !firebaseUid) {
+      setSessionAuthorized(false);
+      return;
+    }
+    let cancelled = false;
+    (async () => {
+      // Restore the session secret from sessionStorage BEFORE calling
+      // checkSession. This ensures the X-OceanSky-Session header is sent
+      // on the checkSession request so the Worker can verify it. Without
+      // this, a browser refresh would lose the in-memory secret and
+      // checkSession would return authorized: false even though the grant
+      // is still valid in Firestore.
+      restoreSessionSecret();
+      const res = await services.auth.checkSession();
+      if (cancelled) return;
+      const authorized = !!(res.ok && res.data?.authorized);
+      setSessionAuthorized(authorized);
+    })();
+    return () => { cancelled = true; };
+  }, [authReady, firebaseUid, setSessionAuthorized, restoreSessionSecret]);
 
   // Initialize the hash router.
   useEffect(() => {
@@ -125,6 +168,10 @@ export function OceanSkyApp() {
 
   // -------------------------------------------------------------------------
   // Public auth views (no session required).
+  // The OTP view derives its `purpose` from the first route param:
+  //   /otp/registration  → purpose "registration" (from Register flow)
+  //   /otp/signin        → purpose "signin" (from Login flow)
+  //   /otp (no param)    → default "signin" (session gate / unknown context)
   // -------------------------------------------------------------------------
   if (portal === "auth" || (portal === "customer" && isAuthView(view))) {
     if (portal === "auth") {
@@ -136,7 +183,7 @@ export function OceanSkyApp() {
       case "register":
         return <Register />;
       case "otp":
-        return <OTPVerify />;
+        return <OTPVerify purpose={params[0] === "registration" ? "registration" : "signin"} />;
       case "forgot-password":
         return <ForgotPassword />;
       default:
@@ -163,25 +210,29 @@ export function OceanSkyApp() {
 
   // -------------------------------------------------------------------------
   // Customer portal.
-  // The verification gate is implemented in resolveCustomerRoute (testable
-  // pure function). The dashboard (CustomerApp) is ONLY reachable when both
-  // firebaseUid AND emailVerified are true. Unverified signed-in users are
-  // routed to the OTP verification screen for ANY non-auth view — including
-  // direct navigation to /dashboard, /accounts, /transfers, etc.
+  // The session gate is implemented in resolveCustomerRoute (testable pure
+  // function). The dashboard (CustomerApp) is ONLY reachable when both
+  // firebaseUid AND sessionAuthorized are true. Signed-in users WITHOUT a
+  // valid session grant are routed to the OTP verification screen for ANY
+  // non-auth view — including direct navigation to /dashboard, /accounts,
+  // /transfers, etc. Refresh / direct URL navigation cannot bypass the gate
+  // because sessionAuthorized is re-derived from the Worker on every boot.
   // -------------------------------------------------------------------------
   if (portal === "customer") {
-    const decision = resolveCustomerRoute({ firebaseUid, emailVerified, view });
+    const decision = resolveCustomerRoute({ firebaseUid, emailVerified, sessionAuthorized, view });
     switch (decision.render) {
       case "login":
         return <Login />;
       case "register":
         return <Register />;
       case "otp":
-        return <OTPVerify />;
+        return <OTPVerify purpose={params[0] === "registration" ? "registration" : "signin"} />;
       case "forgot-password":
         return <ForgotPassword />;
       case "gate":
-        return <OTPVerify />;
+        // Session gate — signed in but no valid session grant. The user must
+        // complete a SIGN-IN OTP to authorize the current session.
+        return <OTPVerify purpose="signin" />;
       case "dashboard":
         return <CustomerApp />;
     }

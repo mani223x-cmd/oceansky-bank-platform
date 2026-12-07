@@ -31,7 +31,10 @@ import type { Env } from "../types";
 import { ErrorCode } from "../types";
 import { ok, fail } from "../response";
 import { FirestoreClient } from "../firestore-rest";
-import { verifyCustomer as verifyCustomerShared } from "../customer-auth";
+import {
+  verifyCustomer as verifyCustomerShared,
+  verifyCustomerWithSession,
+} from "../customer-auth";
 
 // ---------------------------------------------------------------------------
 // Response type — the account summary returned to the frontend.
@@ -54,6 +57,10 @@ interface CustomerAccount {
 // The canonical implementation now lives in customer-auth.ts (shared by the
 // new auth-infrastructure routes). We re-export it from here so existing
 // tests that import { verifyCustomer } from this module keep working.
+//
+// NOTE: The actual route handler below uses verifyCustomerWithSession, which
+// additionally enforces that a valid OTP session grant exists for the
+// current Firebase auth_time. This is the protected-customer-endpoint gate.
 // ---------------------------------------------------------------------------
 export { verifyCustomerShared as verifyCustomer };
 
@@ -65,8 +72,13 @@ export async function handleCustomerAccountsList(
   request: Request,
   env: Env
 ): Promise<Response> {
-  // 1. Verify customer authentication (any Firebase user, no admin required).
-  const authResult = await verifyCustomerShared(request, env);
+  // 1. Verify customer authentication + session grant.
+  //    verifyCustomerWithSession enforces BOTH:
+  //      a) A valid Firebase ID token (cryptographically verified).
+  //      b) A valid OTP session grant for the current auth_time.
+  //    If no grant exists (or it's stale/expired), returns 403
+  //    OTP_SESSION_REQUIRED so the frontend can redirect to the OTP screen.
+  const authResult = await verifyCustomerWithSession(request, env);
   if ("response" in authResult) return authResult.response;
   const { token } = authResult;
 

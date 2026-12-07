@@ -28,6 +28,7 @@ vi.mock("../src/google-auth", () => ({
 import { FirestoreClient } from "../src/firestore-rest";
 import { issueChallenge, verifyChallenge } from "../src/otp/challenge-store";
 
+const TEST_AUTH_TIME = Math.floor(Date.now() / 1000);
 // ---------------------------------------------------------------------------
 // Mock fetch — captures commit payloads so tests can inspect the write objects.
 // ---------------------------------------------------------------------------
@@ -108,7 +109,7 @@ describe("commit write objects — never use currentUpdate", () => {
     batchGetResponses = [{ missing: "projects/test-project/databases/(default)/documents/bank/data/otp-challenges/test-uid" }];
 
     try {
-      await issueChallenge(fs, "test-uid", "user@example.com", "test-secret-32-chars-min!!");
+      await issueChallenge(fs, "test-uid", "user@example.com", "test-secret-32-chars-min!!", "registration", TEST_AUTH_TIME);
     } catch {
       // May throw if mock responses are incomplete — we only check writes.
     }
@@ -141,13 +142,15 @@ describe("commit write objects — never use currentUpdate", () => {
             lastSentAt: { integerValue: "1700000000000" },
             attempts: { integerValue: "0" },
             status: { stringValue: "active" },
+            purpose: { stringValue: "registration" },
+            authTime: { integerValue: String(TEST_AUTH_TIME) },
           },
         },
       },
     ];
 
     try {
-      await verifyChallenge(fs, "test-uid", "999999", "test-secret-32-chars-min!!");
+      await verifyChallenge(fs, "test-uid", "999999", "test-secret-32-chars-min!!", "registration", TEST_AUTH_TIME);
     } catch {
       // Non-fatal — we only inspect the captured commits.
     }
@@ -185,13 +188,15 @@ describe("commit write objects — use currentDocument with { updateTime }", () 
             lastSentAt: { integerValue: "1700000000000" },
             attempts: { integerValue: "0" },
             status: { stringValue: "active" },
+            purpose: { stringValue: "registration" },
+            authTime: { integerValue: String(TEST_AUTH_TIME) },
           },
         },
       },
     ];
 
     try {
-      await verifyChallenge(fs, "test-uid", "999999", "test-secret-32-chars-min!!");
+      await verifyChallenge(fs, "test-uid", "999999", "test-secret-32-chars-min!!", "registration", TEST_AUTH_TIME);
     } catch {
       // Non-fatal.
     }
@@ -226,7 +231,7 @@ describe("commit write object structure", () => {
     batchGetResponses = [{ missing: "projects/test-project/databases/(default)/documents/bank/data/otp-challenges/test-uid" }];
 
     try {
-      await issueChallenge(fs, "test-uid", "user@example.com", "test-secret-32-chars-min!!");
+      await issueChallenge(fs, "test-uid", "user@example.com", "test-secret-32-chars-min!!", "registration", TEST_AUTH_TIME);
     } catch {
       // Non-fatal.
     }
@@ -268,13 +273,15 @@ describe("production regression: currentUpdate field rejection", () => {
             lastSentAt: { integerValue: "1700000000000" },
             attempts: { integerValue: "0" },
             status: { stringValue: "active" },
+            purpose: { stringValue: "registration" },
+            authTime: { integerValue: String(TEST_AUTH_TIME) },
           },
         },
       },
     ];
 
     try {
-      await verifyChallenge(fs, "test-uid", "999999", "test-secret-32-chars-min!!");
+      await verifyChallenge(fs, "test-uid", "999999", "test-secret-32-chars-min!!", "registration", TEST_AUTH_TIME);
     } catch {
       // Non-fatal.
     }
@@ -303,13 +310,15 @@ describe("production regression: currentUpdate field rejection", () => {
             lastSentAt: { integerValue: "1700000000000" },
             attempts: { integerValue: "0" },
             status: { stringValue: "active" },
+            purpose: { stringValue: "registration" },
+            authTime: { integerValue: String(TEST_AUTH_TIME) },
           },
         },
       },
     ];
 
     try {
-      await verifyChallenge(fs, "test-uid", "999999", "test-secret-32-chars-min!!");
+      await verifyChallenge(fs, "test-uid", "999999", "test-secret-32-chars-min!!", "registration", TEST_AUTH_TIME);
     } catch {
       // Non-fatal.
     }

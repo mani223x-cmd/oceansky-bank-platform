@@ -163,6 +163,18 @@ async function verifyWithCert(
     return null;
   }
 
+  // SECURITY: Validate auth_time — the time the user LAST authenticated.
+  // Reject the token entirely if auth_time is missing, not numeric,
+  // non-finite, or <= 0. Never substitute 0 for a missing auth_time —
+  // a 0 auth_time would allow OTP challenges and session grants to be
+  // bound to an invalid authentication event, bypassing the security
+  // model that ties OTP authorization to the actual sign-in event.
+  const authTimeRaw = (payload as Record<string, unknown>).auth_time;
+  if (typeof authTimeRaw !== "number" || !Number.isFinite(authTimeRaw) || authTimeRaw <= 0) {
+    return null;
+  }
+  const authTime = authTimeRaw;
+
   return {
     uid: sub,
     email: typeof payload.email === "string" ? payload.email : "",
@@ -171,8 +183,8 @@ async function verifyWithCert(
     audience: typeof payload.aud === "string" ? payload.aud : (Array.isArray(payload.aud) ? payload.aud[0] : ""),
     issuedAt: payload.iat ?? 0,
     expiresAt: payload.exp ?? 0,
+    authTime,
     // Custom claims set via Firebase Admin SDK setCustomUserClaims().
-    // These are embedded in the ID token and cryptographically signed.
     admin: (payload as Record<string, unknown>).admin === true,
     role: typeof (payload as Record<string, unknown>).role === "string"
       ? (payload as Record<string, string>).role

@@ -109,12 +109,15 @@ export function Register() {
       // Firebase user automatically. The user is NOT email-verified, so
       // they are routed to the verification gate. The register() service
       // method has already triggered the Worker to send the six-digit OTP
-      // email via Resend.
+      // email via Resend, and has created the persistent customer profile
+      // + starter account via the Worker.
+      //
+      // Route to /otp/registration so OTPVerify knows the purpose.
       toast({
         title: "Account created — check your email",
         description: "We sent a six-digit verification code to your email. Enter it on the next screen to activate your account.",
       });
-      go("/otp");
+      go("/otp/registration");
     } catch {
       toast({ title: "Network error", description: "Please try again.", variant: "destructive" });
     }

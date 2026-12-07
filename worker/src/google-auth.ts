@@ -22,10 +22,10 @@ import { SignJWT, importPKCS8, type KeyLike } from "jose";
 
 const TOKEN_ENDPOINT = "https://oauth2.googleapis.com/token";
 const FIRESTORE_SCOPE = "https://www.googleapis.com/auth/datastore";
-// Firebase scope — required for Identity Toolkit operations (mark email
-// verified, generate password reset link with returnOobLink). The Firestore
-// scope alone is NOT sufficient for those calls.
-const FIREBASE_SCOPE = "https://www.googleapis.com/auth/firebase";
+// Firebase Identity Toolkit scope — required for Identity Toolkit operations
+// (mark email verified, generate password reset link via returnOobLink).
+// The Firestore scope (datastore) alone is NOT sufficient for those calls.
+const FIREBASE_SCOPE = "https://www.googleapis.com/auth/identitytoolkit";
 const TOKEN_TTL_SECONDS = 3600; // 1 hour
 
 // Refresh the token 5 minutes before it expires.
