@@ -13,8 +13,8 @@ compatibility_flags = ["nodejs_compat"]
 # matched origin in the Access-Control-Allow-Origin response header.
 # Local dev: http://localhost:3000
 # Production: https://oceansky-bank-platform.vercel.app
-# Set BOTH in Cloudflare: "http://localhost:3000,https://oceansky-bank-platform.vercel.app"
-ALLOWED_ORIGIN = "http://localhost:3000,https://oceansky-bank-platform.vercel.app"
+# Set BOTH in Cloudflare: "http://localhost:3000,https://oceansky-bank-platform.vercel.app,https://oceansky-bank-platform-3cu1nuoyu-oceansky1.vercel.app"
+ALLOWED_ORIGIN = "http://localhost:3000,https://oceansky-bank-platform.vercel.app,https://oceansky-bank-platform-3cu1nuoyu-oceansky1.vercel.app"
 FIREBASE_PROJECT_ID = "lard-collective-a3ead"
 # OceanSky app origin — used as the continueUrl Firebase bakes into password-
 # reset links so they redirect back into the app's ResetPassword page.
