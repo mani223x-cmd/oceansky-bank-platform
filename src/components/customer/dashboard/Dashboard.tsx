@@ -197,20 +197,29 @@ export function Dashboard() {
       }
       setLoading(true);
       try {
-        // CP-16 Phase 2: Try Worker-backed account data first, fall back to mock.
-        let accountsRes = await services.account.listAccountsViaWorker();
-        if (!accountsRes.ok) {
-          // Worker not configured or not reachable — fall back to mock.
-          if (user) {
-            accountsRes = await services.account.listByUser(user.id);
-          }
-        }
-
-        const [txnsRes, cardsRes, campaignsRes] = await Promise.all([
+        // Fetch all data in parallel. The Worker-backed account fetch runs
+        // alongside the mock data fetches. Mock account balances are ONLY
+        // substituted when the Worker is genuinely not configured
+        // (NEXT_PUBLIC_WORKER_URL unset). For ANY other failure — network
+        // error, auth error (401/403), server error (500) — we NEVER silently
+        // fall back to mock balances; the user sees the error toast and an
+        // empty accounts state instead. This prevents a customer from seeing
+        // fake balances when their session was revoked or the Worker is
+        // returning an authorization error.
+        const [accountsWorkerRes, txnsRes, cardsRes, campaignsRes] = await Promise.all([
+          services.account.listAccountsViaWorker(),
           user ? services.transaction.listByUser(user.id) : Promise.resolve({ ok: false as const, error: "No user" }),
           user ? services.card.listByUser(user.id) : Promise.resolve({ ok: false as const, error: "No user" }),
           user ? services.campaign.listForUser(user.tier) : Promise.resolve({ ok: false as const, error: "No user" }),
         ]);
+
+        let accountsRes = accountsWorkerRes;
+        if (!accountsRes.ok && accountsRes.code === "SERVICE_NOT_CONFIGURED" && user) {
+          // Worker URL is not configured at all (development without a
+          // backend) — fall back to mock. This is the ONLY case where mock
+          // substitution is safe: there is no real Worker to consult.
+          accountsRes = await services.account.listByUser(user.id);
+        }
 
         if (cancelled) return;
         if (!accountsRes.ok || !txnsRes.ok || !cardsRes.ok || !campaignsRes.ok) {

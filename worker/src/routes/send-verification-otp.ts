@@ -164,9 +164,17 @@ export async function handleSendVerificationOtp(
     env.FIREBASE_PRIVATE_KEY
   );
 
-  // 2. Rate limit — per-account + per-IP. Both must pass.
+  // 2. Rate limit — per-account FIRST, then per-IP. Sequential, NOT parallel.
+  //    If the account limit rejects, the IP-limit allowance must NOT be
+  //    consumed — otherwise an attacker whose account is rate-limited could
+  //    burn through the shared IP allowance (e.g. for a NAT/proxy) with
+  //    rejected requests, denying service to other users on the same IP.
+  //    The extra Firestore round-trip in the rejection case is the correct
+  //    tradeoff: accuracy of the IP limit matters more than one extra read.
   const ip = extractClientIp(request);
   const ipHash = await hashIp(ip);
+
+  // Account limit first.
   const accountRl = await consumeRateLimit(
     firestore,
     otpAccountKey(uid),
@@ -180,6 +188,8 @@ export async function handleSendVerificationOtp(
       env.ALLOWED_ORIGIN
     );
   }
+
+  // Account passed — now consume the IP allowance.
   const ipRl = await consumeRateLimit(
     firestore,
     otpIpKey(ipHash),

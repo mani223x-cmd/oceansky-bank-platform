@@ -105,7 +105,7 @@ const db = {
   sessions: [...MOCK_USER_SESSIONS],
 };
 
-function delay<T>(value: T, ms = 350): Promise<T> {
+function delay<T>(value: T, ms: number = process.env.NODE_ENV === "production" ? 0 : 350): Promise<T> {
   return new Promise((resolve) => setTimeout(() => resolve(value), ms));
 }
 
@@ -296,21 +296,22 @@ export const authService = {
         useAuthStore.getState().setSessionSecret(result.data.sessionSecret);
         useAuthStore.getState().setSessionAuthorized(true);
       }
-      // Reload the Firebase user + force-refresh the ID token.
-      //   registration: the fresh token now carries emailVerified=true.
-      //   signin:       the fresh token carries the SAME auth_time (refresh
-      //                 doesn't change it), so the Worker-created session
-      //                 grant remains valid for this token.
-      try {
-        const user = auth.currentUser;
-        if (user) {
-          await firebaseReload(user);
-          await firebaseGetIdToken(user, true);
-        }
-      } catch {
-        // Non-fatal — the Worker already did its part (markEmailVerified or
-        // createSessionGrant). The next onAuthStateChanged fire (or a manual
-        // refresh) will pick it up.
+      // Fire-and-forget: reload the Firebase user + force-refresh the ID token.
+      // These are needed to sync emailVerified (registration) and get a fresh
+      // ID token, but they do NOT need to block the success response — the
+      // Worker has already verified the OTP, created the session grant, and
+      // (for registration) marked emailVerified. The sessionAuthorized flag
+      // is already set above, so the dashboard gate opens immediately.
+      // onAuthStateChanged will fire when the reload completes and update
+      // emailVerified in the auth store.
+      const user = auth.currentUser;
+      if (user) {
+        firebaseReload(user)
+          .then(() => firebaseGetIdToken(user, true))
+          .catch(() => {
+            // Non-fatal — the Worker already did its part. The next
+            // onAuthStateChanged fire will pick it up.
+          });
       }
       return ok({ userId: payload.userId, verified: true });
     } catch {
@@ -324,17 +325,43 @@ export const authService = {
    * authReady becomes true to decide whether to render the customer
    * dashboard (authorized) or the OTP screen (not authorized).
    *
-   * Returns { authorized: true } if a valid grant exists; { authorized: false }
-   * if no grant, a stale grant (auth_time mismatch from a fresh sign-in),
-   * or an expired grant (>24h).
+   * THREE OUTCOMES (distinguished by the ServiceResult envelope):
+   *   - ok({ authorized: true })   — Worker confirmed the session is valid.
+   *   - ok({ authorized: false })  — Worker confirmed the session is invalid,
+   *                                  expired, revoked, or missing. Also
+   *                                  returned when no Worker URL is configured
+   *                                  or no Firebase token is available (no
+   *                                  backend → no session). The stale session
+   *                                  secret is cleared in these cases.
+   *   - err("SESSION_CHECK_TRANSIENT" | "NETWORK_ERROR") — temporary failure
+   *                                  (fetch threw, Worker returned 5xx, or the
+   *                                  response body was malformed). The session
+   *                                  secret is NOT cleared and sessionAuthorized
+   *                                  is NOT flipped to false — the caller must
+   *                                  retry, because the existing session may
+   *                                  still be valid and the Worker was simply
+   *                                  unavailable. Treating a transient failure
+   *                                  as "unauthorized" would expose OTPVerify,
+   *                                  which auto-requests an OTP email even
+   *                                  though no reauthentication is needed.
+   *
+   * A 401 from the Worker (AUTH_NO_TOKEN / AUTH_INVALID_TOKEN) means the
+   * Firebase ID token itself is rejected — this is a confirmed-unauthorized
+   * outcome (the user must sign in again), NOT a transient failure.
    */
   async checkSession(): Promise<ServiceResult<CheckSessionResult>> {
     const workerUrl = process.env.NEXT_PUBLIC_WORKER_URL;
     if (!workerUrl) {
+      // No backend configured — confirmed unauthorized. No session is possible.
+      useAuthStore.getState().setSessionAuthorized(false);
       return ok({ authorized: false, purpose: null });
     }
     const authToken = await getAuthToken();
     if (!authToken) {
+      // No Firebase token — confirmed unauthorized. The caller (OceanSkyApp)
+      // would not normally reach here because firebaseUid gates the call, but
+      // defend in depth.
+      useAuthStore.getState().setSessionAuthorized(false);
       return ok({ authorized: false, purpose: null });
     }
     const sessionSecret = useAuthStore.getState().sessionSecret;
@@ -349,21 +376,49 @@ export const authService = {
         method: "GET",
         headers,
       });
-      const result = (await res.json()) as ServiceResult<CheckSessionResult>;
-      if (result.ok && result.data) {
-        const authorized = !!result.data.authorized;
-        useAuthStore.getState().setSessionAuthorized(authorized);
-        if (!authorized) {
-          // Session not valid — clear the stale secret.
-          useAuthStore.getState().setSessionSecret(null);
+      // 200 — Worker was reached and gave a definitive answer.
+      if (res.ok) {
+        const result = (await res.json()) as ServiceResult<CheckSessionResult>;
+        if (result.ok && result.data) {
+          const authorized = !!result.data.authorized;
+          useAuthStore.getState().setSessionAuthorized(authorized);
+          if (!authorized) {
+            // Confirmed invalid/expired/revoked/missing — clear the stale
+            // secret so it is not re-sent on a future attempt.
+            useAuthStore.getState().setSessionSecret(null);
+          }
+          return ok({ authorized, purpose: result.data.purpose ?? null });
         }
-        return ok({ authorized, purpose: result.data.purpose ?? null });
+        // 200 but malformed body (e.g. a proxy returned HTML). Transient —
+        // do NOT clear the secret or mark unauthorized. Caller retries.
+        return err(
+          "Session validation returned an unexpected response.",
+          "SESSION_CHECK_TRANSIENT"
+        );
       }
-      useAuthStore.getState().setSessionAuthorized(false);
-      return ok({ authorized: false, purpose: null });
+      // 401 — Firebase ID token rejected by the Worker. This is a confirmed
+      // unauthorized outcome (the token is invalid/expired/revoked). The user
+      // must sign in again. NOT a transient failure.
+      if (res.status === 401) {
+        useAuthStore.getState().setSessionAuthorized(false);
+        useAuthStore.getState().setSessionSecret(null);
+        return ok({ authorized: false, purpose: null });
+      }
+      // 5xx or any other status — transient. The Worker may be temporarily
+      // down, deploying, or behind a misconfigured proxy. Do NOT clear the
+      // secret or mark unauthorized — the existing session may still be
+      // valid. The caller retries with bounded backoff.
+      return err(
+        "The verification service is temporarily unavailable.",
+        "SESSION_CHECK_TRANSIENT"
+      );
     } catch {
-      useAuthStore.getState().setSessionAuthorized(false);
-      return ok({ authorized: false, purpose: null });
+      // Network error — fetch threw (DNS failure, connection refused, CORS,
+      // timeout). Transient. Do NOT clear the secret or mark unauthorized.
+      return err(
+        "Unable to reach the verification service.",
+        "NETWORK_ERROR"
+      );
     }
   },
 
@@ -421,29 +476,36 @@ export const authService = {
   }): Promise<ServiceResult<{ userId: string; emailVerified: boolean }>> {
     try {
       const cred = await createUserWithEmailAndPassword(auth, payload.email.trim(), payload.password);
-      // Create the persistent customer profile + starter account via the
-      // Worker. The Firebase UID is the source of truth — the Worker uses the
-      // verified token's uid as the profile document ID. Idempotent: a retried
-      // POST returns the existing profile.
-      try {
-        await this.createCustomerProfile({
+      // Run profile creation and OTP send in parallel for speed. Profile
+      // creation MUST succeed — otherwise the user could verify their email
+      // via OTP and land on a dashboard with no profile or starter account,
+      // leaving them in a broken state. OTP send failure is non-fatal (the
+      // OTP screen offers a resend). The Worker's create-profile endpoint is
+      // idempotent (exists:false precondition + ownerUid query), so a retried
+      // registration POST does not create duplicate profiles or accounts.
+      const [profileSettled] = await Promise.allSettled([
+        this.createCustomerProfile({
           firstName: payload.firstName,
           lastName: payload.lastName,
           email: payload.email.trim(),
           phone: payload.phone,
-        });
-      } catch {
-        // Non-fatal — the user is created in Firebase. The OTP screen will
-        // proceed; the profile can be created on a subsequent call.
+        }),
+        this.requestVerificationOtp("registration"),
+      ]);
+      // Profile creation is REQUIRED. If it rejected OR returned !ok, surface
+      // the error so the user does NOT proceed to the OTP screen with a
+      // half-created account (Firebase user exists, but no profile/accounts).
+      const profileResult =
+        profileSettled.status === "fulfilled" ? profileSettled.value : null;
+      if (!profileResult || !profileResult.ok) {
+        const errorMsg =
+          (profileResult && profileResult.error) ||
+          "We couldn't complete your account setup. Please sign in with your new credentials and try again.";
+        const errorCode =
+          (profileResult && profileResult.code) || "REGISTRATION_PROFILE_FAILED";
+        return err(errorMsg, errorCode);
       }
-      // Trigger the OceanSky-branded registration OTP email via the Worker +
-      // Resend. The user is NOT email-verified until they enter the OTP.
-      // Non-fatal if the send fails — the OTP screen offers a resend.
-      try {
-        await this.requestVerificationOtp("registration");
-      } catch {
-        // surfaced on the OTP screen via resend
-      }
+      // OTP send failure is non-fatal — the OTP screen offers a resend.
       return ok({
         userId: cred.user.uid,
         emailVerified: false, // New users are never verified immediately

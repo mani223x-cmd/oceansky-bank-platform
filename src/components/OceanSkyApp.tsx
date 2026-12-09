@@ -47,6 +47,49 @@ export function OceanSkyApp() {
   const clearAuth = useAuthStore((s) => s.clearAuth);
   const restoreSessionSecret = useAuthStore((s) => s.restoreSessionSecret);
 
+  // sessionCheckInProgress prevents the OTP screen from flashing during
+  // browser refresh. On refresh, authReady becomes true and firebaseUid is
+  // set (from Firebase's IndexedDB persistence), but sessionAuthorized is
+  // still false (Zustand is not persisted). Without this flag, OceanSkyApp
+  // would render the OTP gate for one frame, causing OTPVerify to mount and
+  // auto-request an OTP email — even though the session is still valid.
+  //
+  // The flag starts true (assume a check is needed on first load) and is
+  // cleared only AFTER authReady is true, in one of four paths:
+  //   - authReady && !firebaseUid             → clear (no session to check), OR
+  //   - authReady && firebaseUid && authorized → clear (verifyOtp set it), OR
+  //   - authReady && firebaseUid && Worker confirmed unauthorized → clear
+  //     (proceed to OTP screen — genuine reauthentication needed), OR
+  //   - authReady && firebaseUid && transient failures exhausted → set
+  //     sessionCheckFailed=true + clear flag (show "connection problem"
+  //     screen with a retry button — NOT the OTP screen, NOT the dashboard).
+  //
+  // CRITICAL: while !authReady, the effect returns WITHOUT clearing the flag.
+  // If it were cleared here, the splash gate below would briefly fall through
+  // to the OTP screen between authReady flipping true and the next effect run.
+  //
+  // TRANSIENT FAILURE HANDLING:
+  //   A network error, Worker 5xx, or timeout during checkSession is NOT
+  //   treated as proof that the session is invalid. The existing session may
+  //   still be valid — the Worker was simply unavailable. OTPVerify is NOT
+  //   mounted (no auto OTP request), and the CustomerApp dashboard is NOT
+  //   rendered. The check is retried with bounded exponential backoff:
+  //     attempt 0 → immediate
+  //     attempt 1 → 1s delay
+  //     attempt 2 → 2s delay
+  //     attempt 3 → 4s delay
+  //   After MAX_SESSION_RETRIES (3 retries = 4 total attempts), the progress
+  //   flag is cleared and sessionCheckFailed is set, which renders a
+  //   "Connection problem" screen with a "Try again" button. This avoids an
+  //   endless invisible loading state while never exposing the OTP screen for
+  //   a merely transient failure.
+  const [sessionCheckInProgress, setSessionCheckInProgress] = useState(true);
+  const [sessionCheckFailed, setSessionCheckFailed] = useState(false);
+  // Incremented by the "Try again" button on the connection-problem screen.
+  // Included in the session-check effect's deps so clicking it re-runs the
+  // whole retry sequence from scratch.
+  const [sessionRetryNonce, setSessionRetryNonce] = useState(0);
+
   // -------------------------------------------------------------------------
   // Firebase action code detection — detect ONCE on mount and store in state.
   // This prevents the action-code child components from being unmounted when
@@ -94,34 +137,132 @@ export function OceanSkyApp() {
   // Worker checks whether a valid OTP session grant exists for the current
   // auth_time. This runs:
   //   - once on app boot (after onAuthStateChanged fires),
-  //   - again whenever firebaseUid changes (e.g. after sign-in).
-  // The result drives the customer dashboard gate: authorized → CustomerApp,
-  // not authorized → OTPVerify (sign-in OTP required).
+  //   - again whenever firebaseUid changes (e.g. after sign-in),
+  //   - again whenever sessionRetryNonce changes (user clicked "Try again").
+  //
+  // THREE OUTCOMES from checkSession():
+  //   - ok({ authorized: true })  → set sessionAuthorized, clear flag → dashboard.
+  //   - ok({ authorized: false }) → Worker confirmed invalid/expired/revoked/
+  //                                  missing. Clear flag → OTP screen (genuine
+  //                                  reauthentication needed).
+  //   - err(...)                  → transient failure (network, 5xx, timeout).
+  //                                  Do NOT clear sessionAuthorized, do NOT
+  //                                  clear sessionCheckInProgress yet. Retry
+  //                                  with bounded backoff. After max retries,
+  //                                  show "Connection problem" screen.
+  //
+  // BROWSER-REFRESH RACE PREVENTION:
+  //   On refresh, Firebase restores the signed-in user from IndexedDB, but
+  //   Zustand is not persisted — sessionAuthorized defaults to false. While
+  //   !authReady (Firebase still restoring), the effect returns WITHOUT
+  //   clearing sessionCheckInProgress. The flag remains true so the splash
+  //   screen stays visible after authReady flips true, until the Worker
+  //   confirms the session — preventing OTPVerify from mounting and
+  //   auto-requesting an OTP email during browser refresh.
   //
   // The first `await` defers all setState — avoids the react-hooks/set-state-
-  // in-effect rule.
+  // in-effect rule (setSessionCheckInProgress is a useState setter, while
+  // setSessionAuthorized is a Zustand setter and is not subject to the rule).
   // -------------------------------------------------------------------------
+  const MAX_SESSION_RETRIES = 3;
+  const RETRY_DELAYS_MS = [1000, 2000, 4000];
+
   useEffect(() => {
-    if (!authReady || !firebaseUid) {
-      setSessionAuthorized(false);
+    // (1) Wait for Firebase to finish restoring the signed-in user. Do NOT
+    //     clear sessionCheckInProgress here — keep the splash visible after
+    //     authReady flips true, until either checkSession completes or
+    //     sessionAuthorized is already true. Clearing the flag here would
+    //     expose the OTP screen between authReady flipping true and the next
+    //     effect run.
+    if (!authReady) {
       return;
     }
+
+    // (2) authReady is true but no signed-in Firebase user. No session check
+    //     is needed. Clear sessionAuthorized, clear the failure flag, and
+    //     clear the progress flag so the splash falls through to the login
+    //     screen.
+    if (!firebaseUid) {
+      setSessionAuthorized(false);
+      Promise.resolve().then(() => {
+        setSessionCheckFailed(false);
+        setSessionCheckInProgress(false);
+      });
+      return;
+    }
+
+    // (3) verifyOtp() already established an authorized session in this
+    //     render cycle. Skip the redundant Worker round-trip, clear the
+    //     failure flag, and clear the progress flag.
+    if (sessionAuthorized) {
+      Promise.resolve().then(() => {
+        setSessionCheckFailed(false);
+        setSessionCheckInProgress(false);
+      });
+      return;
+    }
+
+    // (4) Signed in but not yet authorized — run checkSession with bounded
+    //     retry/backoff. The progress flag stays true (its initial value) so
+    //     the splash screen remains visible throughout the retry sequence.
+    //     OTPVerify is NOT mounted during retries — no auto OTP request.
     let cancelled = false;
+    let retryTimer: ReturnType<typeof setTimeout> | null = null;
+
     (async () => {
-      // Restore the session secret from sessionStorage BEFORE calling
-      // checkSession. This ensures the X-OceanSky-Session header is sent
-      // on the checkSession request so the Worker can verify it. Without
-      // this, a browser refresh would lose the in-memory secret and
-      // checkSession would return authorized: false even though the grant
-      // is still valid in Firestore.
-      restoreSessionSecret();
-      const res = await services.auth.checkSession();
-      if (cancelled) return;
-      const authorized = !!(res.ok && res.data?.authorized);
-      setSessionAuthorized(authorized);
+      for (let attempt = 0; attempt <= MAX_SESSION_RETRIES; attempt++) {
+        if (cancelled) return;
+
+        // Restore the secret from sessionStorage before each attempt — it
+        // may have been cleared by a previous failed run's cleanup.
+        restoreSessionSecret();
+
+        const res = await services.auth.checkSession();
+        if (cancelled) return;
+
+        // Worker gave a definitive answer (authorized or confirmed-
+        // unauthorized). The service already updated sessionAuthorized +
+        // the secret in the store. Clear the failure flag + progress flag.
+        if (res.ok) {
+          setSessionCheckFailed(false);
+          Promise.resolve().then(() => setSessionCheckInProgress(false));
+          return;
+        }
+
+        // Transient failure (res.ok === false). If retries remain, wait
+        // with exponential backoff then loop. The progress flag stays
+        // true — splash remains visible, OTPVerify is NOT mounted.
+        if (attempt < MAX_SESSION_RETRIES) {
+          const delayMs = RETRY_DELAYS_MS[attempt] ?? RETRY_DELAYS_MS[RETRY_DELAYS_MS.length - 1];
+          await new Promise<void>((resolve) => {
+            retryTimer = setTimeout(() => {
+              retryTimer = null;
+              resolve();
+            }, delayMs);
+          });
+          if (cancelled) return;
+          continue;
+        }
+
+        // Retries exhausted — show the connection-problem screen. Do NOT
+        // set sessionAuthorized(false) (the session may still be valid —
+        // the Worker was just unreachable). Do NOT mount OTPVerify. The
+        // progress flag is cleared so the splash falls through to the
+        // connection-problem screen below.
+        setSessionCheckFailed(true);
+        Promise.resolve().then(() => setSessionCheckInProgress(false));
+        return;
+      }
     })();
-    return () => { cancelled = true; };
-  }, [authReady, firebaseUid, setSessionAuthorized, restoreSessionSecret]);
+
+    return () => {
+      cancelled = true;
+      if (retryTimer) {
+        clearTimeout(retryTimer);
+        retryTimer = null;
+      }
+    };
+  }, [authReady, firebaseUid, sessionAuthorized, sessionRetryNonce, setSessionAuthorized, restoreSessionSecret]);
 
   // Initialize the hash router.
   useEffect(() => {
@@ -154,13 +295,62 @@ export function OceanSkyApp() {
 
   // -------------------------------------------------------------------------
   // Loading state — show splash while auth state is being determined.
+  // Also show splash while a session check is in progress (browser refresh
+  // with a signed-in Firebase user but sessionAuthorized not yet confirmed,
+  // or a retry/backoff sequence is running after a transient failure).
+  // This prevents the OTP gate from flashing and auto-requesting an OTP.
   // -------------------------------------------------------------------------
-  if (!authReady) {
+  if (!authReady || (firebaseUid && !sessionAuthorized && sessionCheckInProgress)) {
     return (
       <div className="min-h-screen flex items-center justify-center bg-background">
         <div className="text-center space-y-3">
           <div className="animate-pulse text-teal text-lg font-semibold">OceanSky Bank</div>
           <div className="text-sm text-muted-foreground">Loading…</div>
+        </div>
+      </div>
+    );
+  }
+
+  // -------------------------------------------------------------------------
+  // Connection-problem screen — shown after the bounded retry/backoff
+  // sequence exhausts all attempts (3 retries = 4 total) due to transient
+  // failures (network error, Worker 5xx, timeout). This is NOT the OTP
+  // screen and NOT the dashboard — the existing session may still be valid,
+  // the Worker was simply unreachable. The user can click "Try again" to
+  // re-run the entire retry sequence from scratch.
+  //
+  // This screen prevents:
+  //   - An endless invisible loading state (the retry sequence is bounded).
+  //   - OTPVerify mounting and auto-requesting an OTP for a session that
+  //     doesn't need reauthentication.
+  //   - The dashboard rendering before the Worker has validated the session.
+  // -------------------------------------------------------------------------
+  if (sessionCheckFailed && firebaseUid && !sessionAuthorized) {
+    const handleRetry = () => {
+      setSessionCheckFailed(false);
+      Promise.resolve().then(() => setSessionCheckInProgress(true));
+      setSessionRetryNonce((n) => n + 1);
+    };
+    return (
+      <div className="min-h-screen flex items-center justify-center bg-background">
+        <div className="text-center space-y-4 max-w-sm px-4">
+          <div className="text-teal text-lg font-semibold">OceanSky Bank</div>
+          <div className="space-y-1">
+            <p className="text-sm font-medium text-foreground">
+              Connection problem
+            </p>
+            <p className="text-sm text-muted-foreground">
+              We couldn&apos;t verify your session. This is usually temporary.
+              Please check your connection and try again.
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={handleRetry}
+            className="inline-flex items-center justify-center rounded-lg bg-teal px-4 py-2 text-sm font-medium text-white hover:bg-teal-dark transition-colors"
+          >
+            Try again
+          </button>
         </div>
       </div>
     );
