@@ -73,6 +73,7 @@ import { ok, fail } from "../response";
 import { verifyCustomer } from "../customer-auth";
 import { FirestoreClient } from "../firestore-rest";
 import { verifyChallenge } from "../otp/challenge-store";
+import { isContentionError } from "../otp/retry";
 import { markEmailVerified } from "../firebase-admin";
 import { createSessionGrant } from "../otp/session-grant";
 import type { SessionPurpose } from "../otp/session-grant";
@@ -150,11 +151,34 @@ export async function handleVerifyOtp(
 
   // 3. Verify the challenge (atomic). The expectedPurpose prevents a
   //    registration OTP from being used to authorize a sign-in (and vice versa).
+  //
+  //    verifyChallenge is wrapped in withRetry, which retries 409 ABORTED
+  //    contention errors with fresh transactions + exponential backoff. If
+  //    all retries are exhausted, the error propagates here. We distinguish
+  //    contention exhaustion from other failures:
+  //
+  //    - Contention (409 exhausted): the challenge was NOT consumed (the
+  //      transaction threw before committing). Return OTP_TRANSIENT_FAILURE
+  //      (503) so the frontend can tell the user "try again" — NOT
+  //      "incorrect code." The user can retry the SAME code without
+  //      requesting a new one.
+  //    - Other errors: unexpected Worker failure. Return OTP_NOT_SENT (500).
   let result;
   try {
     result = await verifyChallenge(firestore, uid, otp, env.OTP_HASH_SECRET, purpose, token.authTime);
   } catch (err) {
-    console.error("verifyChallenge failed:", err instanceof Error ? err.message : String(err));
+    const message = err instanceof Error ? err.message : String(err);
+    console.error("verifyChallenge failed:", message);
+    if (isContentionError(err)) {
+      // Transient Firestore contention — the challenge was NOT consumed.
+      // The user can retry the same code.
+      return fail(
+        "A temporary issue occurred while verifying your code. Please try again.",
+        ErrorCode.OTP_TRANSIENT_FAILURE,
+        503,
+        env.ALLOWED_ORIGIN
+      );
+    }
     return fail(
       "Unable to verify the code.",
       ErrorCode.OTP_NOT_SENT,

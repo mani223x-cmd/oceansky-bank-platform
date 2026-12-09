@@ -136,6 +136,12 @@ export const ErrorCode = {
   // so the user can retry with the same code. The frontend should tell the
   // user "code was correct, please try again" — NOT "incorrect code."
   OTP_VERIFIED_UPDATE_FAILED: "OTP_VERIFIED_UPDATE_FAILED",
+  // The verify-otp Worker endpoint exhausted all Firestore transaction
+  // retries (409 ABORTED contention). This is a TRANSIENT failure — the
+  // challenge was NOT consumed (the verifyChallenge transaction threw
+  // before committing). The user should retry the SAME code; no new OTP
+  // request is needed. The frontend must NOT show "Incorrect code."
+  OTP_TRANSIENT_FAILURE: "OTP_TRANSIENT_FAILURE",
   // Session grant errors
   OTP_SESSION_REQUIRED: "OTP_SESSION_REQUIRED",
   OTP_SESSION_EXPIRED: "OTP_SESSION_EXPIRED",

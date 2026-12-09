@@ -177,9 +177,58 @@ export function decodeDocument(doc: {
 }
 
 // ---------------------------------------------------------------------------
-// Cursor builder — produces the proper Firestore cursor object.
-// CP-15: wraps raw values in { values: [...], before: false }.
+// Operator normalization — translates JavaScript-style operators to the
+// Firestore REST structuredQuery fieldFilter.op enum values.
 // ---------------------------------------------------------------------------
+// Firestore REST expects uppercase enum values:
+//   EQUAL, NOT_EQUAL, GREATER_THAN, GREATER_THAN_OR_EQUAL,
+//   LESS_THAN, LESS_THAN_OR_EQUAL, ARRAY_CONTAINS, ARRAY_CONTAINS_ANY,
+//   IN, NOT_IN.
+//
+// Some callers pass JavaScript-style operators ("==", "!=", ">", etc.) while
+// others pass Firestore-native enums ("EQUAL", "GREATER_THAN_OR_EQUAL").
+// This function normalizes BOTH forms to the correct Firestore enum so
+// callers can use whichever is more natural. Passing "==" directly to the
+// REST API causes:
+//   400 "Invalid value at 'structured_query.where.field_filter.op'"
+//
+// Unsupported operators throw — never silently pass through an invalid value.
+const OPERATOR_MAP: Record<string, string> = {
+  // JavaScript-style
+  "==": "EQUAL",
+  "!=": "NOT_EQUAL",
+  ">": "GREATER_THAN",
+  ">=": "GREATER_THAN_OR_EQUAL",
+  "<": "LESS_THAN",
+  "<=": "LESS_THAN_OR_EQUAL",
+  "array-contains": "ARRAY_CONTAINS",
+  "array-contains-any": "ARRAY_CONTAINS_ANY",
+  in: "IN",
+  "not-in": "NOT_IN",
+  // Firestore-native enums (pass through unchanged)
+  EQUAL: "EQUAL",
+  NOT_EQUAL: "NOT_EQUAL",
+  GREATER_THAN: "GREATER_THAN",
+  GREATER_THAN_OR_EQUAL: "GREATER_THAN_OR_EQUAL",
+  LESS_THAN: "LESS_THAN",
+  LESS_THAN_OR_EQUAL: "LESS_THAN_OR_EQUAL",
+  ARRAY_CONTAINS: "ARRAY_CONTAINS",
+  ARRAY_CONTAINS_ANY: "ARRAY_CONTAINS_ANY",
+  IN: "IN",
+  NOT_IN: "NOT_IN",
+};
+
+function normalizeOperator(op: string): string {
+  const normalized = OPERATOR_MAP[op];
+  if (!normalized) {
+    throw new Error(
+      `Unsupported Firestore query operator: "${op}". ` +
+        `Supported: ==, !=, >, >=, <, <=, array-contains, array-contains-any, in, not-in, ` +
+        `or the Firestore enum equivalents (EQUAL, NOT_EQUAL, ...).`
+    );
+  }
+  return normalized;
+}
 
 function buildCursor(values: unknown[]): Record<string, unknown> {
   return {
@@ -293,7 +342,7 @@ export class FirestoreClient {
     const filter = {
       fieldFilter: {
         field: { fieldPath: field },
-        op,
+        op: normalizeOperator(op),
         value: toFirestoreValue(value),
       },
     };
@@ -348,7 +397,7 @@ export class FirestoreClient {
         where = {
           fieldFilter: {
             field: { fieldPath: f.field },
-            op: f.op,
+            op: normalizeOperator(f.op),
             value: toFirestoreValue(f.value),
           },
         };
@@ -359,7 +408,7 @@ export class FirestoreClient {
             filters: options.filters.map((f) => ({
               fieldFilter: {
                 field: { fieldPath: f.field },
-                op: f.op,
+                op: normalizeOperator(f.op),
                 value: toFirestoreValue(f.value),
               },
             })),

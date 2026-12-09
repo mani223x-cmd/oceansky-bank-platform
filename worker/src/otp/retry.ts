@@ -14,12 +14,17 @@
 // This helper wraps a transactional function and retries it on 409 errors:
 //   - Each retry starts a completely fresh transaction (the caller's function
 //     calls beginTransaction + batchGet + commit again from scratch).
-//   - Bounded retry count (default 3 = 4 total attempts).
-//   - Exponential backoff with jitter (50ms, 100ms, 200ms ± 25%).
+//   - Bounded retry count (default 4 = 5 total attempts).
+//   - Exponential backoff with jitter (100ms, 200ms, 400ms, 800ms ± 25%).
 //   - ONLY retries 409 contention errors. Invalid OTPs, expired codes,
 //     permission errors (401/403), malformed requests (400), and other
 //     failures are NOT retried — they either return normally (as { ok: false })
 //     or throw non-409 errors that propagate immediately.
+//
+// The defaults (5 total attempts, max ~1.5s total backoff) are tuned for the
+// OTP challenge-store workload where contention comes from concurrent send +
+// verify operations on the same challenge document. This gives enough time
+// for a concurrent operation to settle without excessive delay.
 // ============================================================================
 
 export interface RetryOptions {
@@ -29,9 +34,9 @@ export interface RetryOptions {
 }
 
 const DEFAULTS: Required<RetryOptions> = {
-  maxRetries: 3,
-  baseDelayMs: 50,
-  maxDelayMs: 500,
+  maxRetries: 4,
+  baseDelayMs: 100,
+  maxDelayMs: 800,
 };
 
 /**

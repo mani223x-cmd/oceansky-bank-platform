@@ -89,6 +89,14 @@ export function OTPVerify({ purpose = "registration" }: { purpose?: "registratio
   // with the Register flow's own request, this tripled the OTP requests per
   // registration and quickly exhausted the per-IP rate limit (10 / 10 min).
   const initialRequestMade = useRef(false);
+  // Guard: prevents concurrent verify-otp submissions. React state updates
+  // (setPhase) are batched — two rapid clicks in the same render cycle both
+  // see phase === "input" and both proceed to call services.auth.verifyOtp.
+  // This causes TWO concurrent Worker requests that contend on the same
+  // Firestore challenge document, triggering 409 ABORTED errors. A ref is
+  // mutated synchronously (no batching), so the second click sees the
+  // updated value immediately and bails out.
+  const verifyInFlightRef = useRef(false);
 
   // -------------------------------------------------------------------------
   // Redirect to /login if not signed in.
@@ -231,9 +239,26 @@ export function OTPVerify({ purpose = "registration" }: { purpose?: "registratio
 
   // -------------------------------------------------------------------------
   // Handle verify submit.
+  //
+  // CONCURRENT SUBMISSION PROTECTION:
+  //   React state updates (setPhase) are batched — two rapid clicks in the
+  //   same render cycle both see phase === "input" before the re-render
+  //   applies the "verifying" state. Both clicks would then call
+  //   services.auth.verifyOtp concurrently, causing TWO Worker requests that
+  //   contend on the same Firestore challenge document (409 ABORTED).
+  //
+  //   The verifyInFlightRef guard is mutated synchronously (refs are not
+  //   batched), so the second click sees true immediately and bails out.
+  //   The ref is cleared in the finally block so the user can retry after
+  //   an error.
   // -------------------------------------------------------------------------
   async function handleVerify() {
     if (otp.length !== 6 || phase === "verifying") return;
+    // Synchronous ref guard — prevents double-clicks from firing two
+    // concurrent verify requests in the same render cycle.
+    if (verifyInFlightRef.current) return;
+    verifyInFlightRef.current = true;
+
     setPhase("verifying");
     setError(undefined);
     setErrorCode(undefined);
@@ -263,9 +288,9 @@ export function OTPVerify({ purpose = "registration" }: { purpose?: "registratio
         setOtp("");
         // Map specific error codes to friendly messages.
         // CRITICAL: backend failures (FIREBASE_ADMIN_FAILED,
-        // OTP_VERIFIED_UPDATE_FAILED, OTP_NOT_SENT) must NOT show
-        // "Incorrect code" — the code may have been correct but the
-        // backend couldn't complete the operation.
+        // OTP_VERIFIED_UPDATE_FAILED, OTP_NOT_SENT, OTP_TRANSIENT_FAILURE)
+        // must NOT show "Incorrect code" — the code may have been correct
+        // but the backend couldn't complete the operation.
         if (res.code === "OTP_LOCKED") {
           setAttemptsRemaining(0);
           toast({
@@ -289,10 +314,17 @@ export function OTPVerify({ purpose = "registration" }: { purpose?: "registratio
             description: "Your code was correct but we couldn't finalize verification. Please request a new code.",
             variant: "destructive",
           });
-        } else if (res.code === "OTP_NOT_SENT" || res.code === "FIREBASE_ADMIN_FAILED") {
-          // Backend error — NOT an incorrect code.
+        } else if (
+          res.code === "OTP_NOT_SENT" ||
+          res.code === "FIREBASE_ADMIN_FAILED" ||
+          res.code === "OTP_TRANSIENT_FAILURE"
+        ) {
+          // Backend error — NOT an incorrect code. OTP_TRANSIENT_FAILURE
+          // means the Worker retried through Firestore contention and
+          // exhausted all attempts. The user should try again — the code
+          // was NOT consumed.
           toast({
-            title: "Verification unavailable",
+            title: "Verification temporarily unavailable",
             description: res.error || "Please try again in a moment.",
             variant: "destructive",
           });
@@ -321,6 +353,10 @@ export function OTPVerify({ purpose = "registration" }: { purpose?: "registratio
       setPhase("input");
       setError("Unable to reach the verification service.");
       toast({ title: "Network error", variant: "destructive" });
+    } finally {
+      // Clear the ref so the user can retry. This runs on success, error,
+      // and catch — the verify request is no longer in flight.
+      verifyInFlightRef.current = false;
     }
   }
 

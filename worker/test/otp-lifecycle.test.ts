@@ -430,7 +430,8 @@ describe("OTP lifecycle: retry exhaustion", () => {
       verifyChallenge(asFs(mock), "uid-12", otp, SECRET, "registration", TEST_AUTH_TIME)
     ).rejects.toThrow("409");
 
-    expect(mock.getCommitCallCount()).toBe(4);
+    // maxRetries=4 (default) → 5 total attempts (1 initial + 4 retries).
+    expect(mock.getCommitCallCount()).toBe(5);
   });
 });
 

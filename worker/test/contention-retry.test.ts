@@ -339,15 +339,15 @@ describe("verifyChallenge — 409 contention retry", () => {
     const mock = makeMockClient();
     const otp = "999999";
     mock.seedChallenge("uid-3", await makeChallengeData("uid-3", otp));
-    // Fail more than the max retries (3 retries = 4 attempts).
+    // Fail more than the max retries (4 retries = 5 attempts).
     mock.failCommitsBeforeSuccess = 10;
 
     await expect(
       verifyChallenge(asFirestoreClient(mock), "uid-3", otp, SECRET, "registration", TEST_AUTH_TIME)
     ).rejects.toThrow("409");
 
-    // 4 total attempts (1 initial + 3 retries).
-    expect(mock.getCommitCallCount()).toBe(4);
+    // 5 total attempts (1 initial + 4 retries, per the updated withRetry defaults).
+    expect(mock.getCommitCallCount()).toBe(5);
   });
 
   it("does NOT retry on a non-contention commit error (400)", async () => {
@@ -511,7 +511,7 @@ describe("issueChallenge — 409 contention retry", () => {
       issueChallenge(asFirestoreClient(mock), "uid-issue-exhaust", "user@example.com", SECRET, "registration", TEST_AUTH_TIME)
     ).rejects.toThrow("409");
 
-    expect(mock.getCommitCallCount()).toBe(4); // 1 + 3 retries
+    expect(mock.getCommitCallCount()).toBe(5); // 1 + 4 retries
   });
 });
 

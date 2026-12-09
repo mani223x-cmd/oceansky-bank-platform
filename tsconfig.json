@@ -37,10 +37,11 @@
     ".next/dev/types/**/*.ts"
   ],
   "exclude": [
-    "node_modules",
-    "worker",
-    "examples",
-    "skills",
-    "tests"
-  ]
+  "node_modules",
+  "worker",
+  "examples",
+  "skills",
+  "tests",
+  "test"
+]
 }
