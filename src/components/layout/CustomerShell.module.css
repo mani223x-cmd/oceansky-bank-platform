@@ -1,0 +1,60 @@
+/* Task 14 (Persistent bottom navigation). Same centered phone-frame
+   width/background as PageShell's own `.shell` (tokens.css's
+   `--os-frame-max-width`/`--os-ivory`) so this outer wrapper is visually
+   seamless with the page it wraps — it isn't a second visible frame.
+
+   Desktop-responsiveness Phase 1: this is the ONE place the authenticated
+   frame width is widened. `--os-frame-max-width` is re-declared on `.shell`
+   at tablet/desktop breakpoints; because custom properties inherit, the
+   PageShell `.shell` rendered inside <Outlet/> picks up the same value, and
+   so does this wrapper's own max-width. Below 768px nothing is overridden,
+   so the token keeps its 480px default from tokens.css.
+
+   Deliberately NOT changed: `--os-shell-max-width` (still 480px). The fixed
+   overlays — CustomerBottomNav, CustomerMenuDrawer, CustomerCarePanel and
+   TransactionDetail — read that token, so they stay confined as before.
+   Public pages (landing, sign-in, register, verify) render outside
+   CustomerShell and never see these overrides. */
+.shell {
+  max-width: var(--os-frame-max-width);
+  margin: 0 auto;
+  min-height: 100vh;
+  position: relative;
+  background: var(--os-ivory);
+}
+
+/* Tablet */
+@media (min-width: 768px) {
+  .shell {
+    --os-frame-max-width: 720px;
+  }
+}
+
+/* Laptop */
+@media (min-width: 1024px) {
+  .shell {
+    --os-frame-max-width: 960px;
+  }
+}
+
+/* Wide desktop */
+@media (min-width: 1280px) {
+  .shell {
+    --os-frame-max-width: 1120px;
+  }
+}
+
+/* Reserves room for CustomerBottomNav's fixed height + the iPhone safe
+   area + a little breathing room above it, so the last of a page's own
+   content (last transaction row, last button, footer, etc.) is always
+   scrollable clear of the fixed nav — see section 8 of this task's brief. */
+.content {
+  padding-bottom: calc(var(--os-bottomnav-height) + env(safe-area-inset-bottom) + 20px);
+}
+
+/* Task 28: small top margin so the callout doesn't sit flush against
+   the shell edge; PwaInstallCallout supplies its own internal padding
+   via PwaInstallCallout.module.css, so nothing else is needed here. */
+.installCallout {
+  margin: 12px 16px 0;
+}

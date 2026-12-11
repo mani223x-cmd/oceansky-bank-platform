@@ -1,0 +1,140 @@
+/* ==========================================================================
+   OceanSky Design Tokens
+   Single source of truth for color, type, radius, and shadow across the app.
+   Carried over from the approved sign-in and dashboard prototypes — do not
+   fork these values inside individual components; extend them here instead.
+   ========================================================================== */
+:root {
+  /* Surfaces */
+  --os-ivory: #f8f4ec;
+  --os-ivory-deep: #f1ebdd;
+  --os-card: #fffefb;
+
+  /* Ink / navy */
+  --os-navy: #101a2e;
+  --os-navy-soft: #2b3a55;
+
+  /* Brand burgundy */
+  --os-burgundy-900: #3a0e1c;
+  --os-burgundy-700: #5c1626;
+  --os-burgundy-600: #732033;
+
+  /* Gold accent */
+  --os-gold-500: #c6963e;
+  --os-gold-400: #d9ae5f;
+  --os-gold-200: #ead9ae;
+
+  /* Text */
+  --os-ink: #17202e;
+  --os-ink-muted: #5b6577;
+  --os-line: #e4ddcb;
+  --os-placeholder: #9ca3af;
+
+  /* Semantic */
+  --os-positive: #3f8f5f;
+  --os-positive-bg: #e3f1e8;
+  --os-negative: #b3454a;
+
+  /* Currency badge palette (rotates for USD / EUR / GBP / ...) */
+  --os-badge-1: #d9ae5f;
+  --os-badge-2: #a7c4a0;
+  --os-badge-3: #d6a7b0;
+
+  /* Task 33B.15-D — subtle interactive wash for hover/press states on
+     otherwise-transparent controls (e.g. Profile's preference selects).
+     Kept as a token, not a hardcoded rgba(), so it themes with everything
+     else below. */
+  --os-surface-muted: rgba(16, 26, 46, 0.04);
+
+  /* Hints the browser to theme native form-control chrome (select arrows,
+     scrollbars, etc.) to match; harmless if unsupported. */
+  color-scheme: light;
+
+  /* Radius */
+  --os-radius-lg: 20px;
+  --os-radius-md: 14px;
+  --os-radius-sm: 10px;
+  --os-radius-pill: 999px;
+
+  /* Shadow */
+  --os-shadow-card: 0 24px 60px -24px rgba(16, 26, 46, 0.28);
+  --os-shadow-btn: 0 10px 24px -10px rgba(16, 26, 46, 0.45);
+  --os-shadow-soft: 0 12px 28px -16px rgba(16, 26, 46, 0.22);
+
+  /* Type */
+  --os-font-display: 'Fraunces', Georgia, serif;
+  --os-font-body: 'Public Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
+
+  /* Layout */
+  --os-shell-max-width: 480px; /* mobile app frame — sign-in / dashboard; ALSO the confinement width for fixed overlays (bottom nav, drawer, care panel, transaction sheet). Do not widen. */
+  /* Desktop-responsiveness Phase 1 — width of the page frame (PageShell and,
+     for authenticated routes, CustomerShell). Defaults to the same 480px as
+     --os-shell-max-width so every surface outside CustomerShell (landing,
+     sign-in, registration, verification) is unchanged. CustomerShell
+     overrides it at tablet/desktop breakpoints; fixed overlays keep reading
+     --os-shell-max-width and are therefore not affected. */
+  --os-frame-max-width: 480px;
+  --os-landing-max-width: 1200px; /* desktop-first marketing pages */
+  --os-landing-narrow: 720px; /* copy-width containers within landing sections */
+  /* 34A-03A — responsive foundation: ONE horizontal gutter for every landing
+     container (nav, sections, footer). Content width is max-width (1200px);
+     the container token adds the gutters so edge-padded blocks line up. */
+  --os-landing-gutter: 24px;
+  --os-landing-container: calc(var(--os-landing-max-width) + 2 * var(--os-landing-gutter));
+  /* Task 14 — Persistent bottom navigation: shared by CustomerBottomNav's
+     own height and CustomerShell's content bottom-padding, so the two never
+     drift out of sync. Excludes env(safe-area-inset-bottom), which each
+     adds separately on top of this. */
+  --os-bottomnav-height: 68px;
+}
+
+@media (min-width: 640px) {
+  :root {
+    --os-landing-gutter: 40px;
+  }
+}
+@media (min-width: 1280px) {
+  :root {
+    --os-landing-gutter: 48px;
+  }
+}
+
+/* ==========================================================================
+   Dark theme (Task 33B.15-D)
+   Applied by setting data-theme="dark" on the root <html> element (see
+   src/hooks/useAppearanceTheme.ts). Only the "neutral" surface/text/border
+   tokens are overridden here — the brand navy, burgundy, and gold tokens
+   above are intentionally left as-is, since they're already used as dark
+   decorative accents in Light mode (Card's navy/burgundy variants, the
+   primary Button) and read correctly against a dark page too. Every
+   component that already styles itself with var(--os-*) picks this up
+   automatically — nothing else needs to change per-component.
+   ========================================================================== */
+:root[data-theme='dark'] {
+  /* Surfaces */
+  --os-ivory: #0c111d;
+  --os-ivory-deep: #101728;
+  --os-card: #161f33;
+
+  /* Text */
+  --os-ink: #f2eee2;
+  --os-ink-muted: #a9b0c2;
+  --os-line: rgba(255, 255, 255, 0.12);
+  --os-placeholder: #6b7488;
+
+  /* Semantic — brightened for legibility against a dark surface; the
+     Badge/Input/TransactionRow etc. that consume these need no changes. */
+  --os-positive: #6fcf97;
+  --os-positive-bg: rgba(111, 207, 151, 0.16);
+  --os-negative: #e2828a;
+
+  --os-surface-muted: rgba(255, 255, 255, 0.06);
+
+  /* Shadows were tuned against a light page; navy-tinted shadows disappear
+     on a dark one, so swap to a black-based shadow of similar shape. */
+  --os-shadow-card: 0 24px 60px -24px rgba(0, 0, 0, 0.55);
+  --os-shadow-btn: 0 10px 24px -10px rgba(0, 0, 0, 0.6);
+  --os-shadow-soft: 0 12px 28px -16px rgba(0, 0, 0, 0.5);
+
+  color-scheme: dark;
+}

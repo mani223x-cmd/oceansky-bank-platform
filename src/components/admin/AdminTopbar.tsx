@@ -4,6 +4,7 @@ import { useRouterStore } from "@/lib/router";
 import { useAuthStore } from "@/lib/store/auth.store";
 import { services } from "@/lib/services";
 import { useUIStore } from "@/lib/store/ui.store";
+import { useNotificationStore } from "@/lib/store/notification.store";
 import { Avatar, AvatarFallback } from "@/components/ui/avatar";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -56,6 +57,7 @@ export function AdminTopbar() {
   const view = useRouterStore((s) => s.view);
   const go = useRouterStore((s) => s.go);
   const admin = useAuthStore((s) => s.admin);
+  const unread = useNotificationStore((s) => s.unreadCount());
   const firebaseUid = useAuthStore((s) => s.firebaseUid);
   const clearAuth = useAuthStore((s) => s.clearAuth);
   const setIsAdmin = useAuthStore((s) => s.setIsAdmin);
@@ -115,13 +117,15 @@ export function AdminTopbar() {
         variant="ghost"
         size="icon"
         className="relative"
-        aria-label="Notifications"
+        aria-label={`Notifications${unread > 0 ? ` (${unread} unread)` : ""}`}
         onClick={() => go("/admin/notifications")}
       >
         <Bell className="size-5" />
-        <span className="absolute right-1.5 top-1.5 grid h-4 min-w-4 place-items-center rounded-full bg-teal px-1 text-[10px] font-semibold text-white">
-          3
-        </span>
+        {unread > 0 && (
+          <span className="absolute -right-0.5 -top-0.5 grid min-h-[18px] min-w-[18px] place-items-center rounded-full bg-teal px-1 text-[10px] font-bold text-white ring-2 ring-background">
+            {unread > 9 ? "9+" : unread}
+          </span>
+        )}
       </Button>
 
       {/* Admin avatar dropdown */}

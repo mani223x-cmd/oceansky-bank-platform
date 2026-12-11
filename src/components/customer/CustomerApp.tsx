@@ -38,14 +38,24 @@ export function CustomerApp() {
       go("/login");
       return;
     }
-    // Refresh notifications on customer app mount
-    // Uses the mock db for now — will be migrated to Firestore in a subsequent phase
+    // Refresh notifications on customer app mount.
+    // Calls the Worker /api/customer/notifications endpoint (with session
+    // grant) when NEXT_PUBLIC_WORKER_URL is configured, falling back to mock
+    // data for development without a backend.
     if (user) {
       services.notification.listByUser(user.id).then((res) => {
         if (res.ok && res.data) setNotifications(res.data);
       });
     }
   }, [firebaseUid, user, go, setNotifications]);
+
+  // Clear notifications on sign-out so a previous user's data is not visible.
+  const clearNotifications = useNotificationStore((s) => s.clear);
+  useEffect(() => {
+    if (!firebaseUid) {
+      clearNotifications();
+    }
+  }, [firebaseUid, clearNotifications]);
 
   if (!firebaseUid) {
     return null;

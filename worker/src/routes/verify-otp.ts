@@ -235,6 +235,23 @@ export async function handleVerifyOtp(
     // purpose === "signin" — create the session grant with per-session secret.
     try {
       const result = await createSessionGrant(firestore, token, env.OTP_HASH_SECRET);
+
+      // Send a security notification for the new sign-in (non-fatal).
+      // Security notifications are always mandatory — they bypass preferences.
+      try {
+        const { notifySecurity } = await import("../notifications/engine");
+        await notifySecurity(firestore, env, {
+          recipientUid: uid,
+          recipientEmail: token.email,
+          eventType: "new_signin",
+          title: "New sign-in to your account",
+          message: "A new sign-in was completed for your OceanSky Bank account. If this was you, no action is needed.",
+          actionUrl: "/profile/security",
+        });
+      } catch (notifErr) {
+        console.error("Sign-in security notification failed (non-fatal):", notifErr instanceof Error ? notifErr.message : String(notifErr));
+      }
+
       return ok({ verified: true, sessionSecret: result.rawSecret }, 200, env.ALLOWED_ORIGIN);
     } catch (err) {
       console.error("createSessionGrant failed:", err instanceof Error ? err.message : String(err));

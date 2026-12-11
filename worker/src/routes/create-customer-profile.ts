@@ -169,7 +169,30 @@ export async function handleCreateCustomerProfile(
     // The profile was created — the account can be created later. Return success
     // with the profile and a null account so the frontend doesn't block.
     // (A subsequent call will create the account.)
+    // Send a welcome notification (non-fatal).
+    try {
+      const { notifyWelcome } = await import("../notifications/engine");
+      await notifyWelcome(firestore, env, {
+        recipientUid: uid,
+        recipientEmail: email,
+        firstName: finalProfile?.firstName,
+      });
+    } catch (notifErr) {
+      console.error("Welcome notification failed (non-fatal):", notifErr instanceof Error ? notifErr.message : String(notifErr));
+    }
     return ok({ profile: finalProfile, account: null }, 200, env.ALLOWED_ORIGIN);
+  }
+
+  // 5. Send a welcome notification (non-fatal).
+  try {
+    const { notifyWelcome } = await import("../notifications/engine");
+    await notifyWelcome(firestore, env, {
+      recipientUid: uid,
+      recipientEmail: email,
+      firstName: finalProfile?.firstName,
+    });
+  } catch (notifErr) {
+    console.error("Welcome notification failed (non-fatal):", notifErr instanceof Error ? notifErr.message : String(notifErr));
   }
 
   return ok({ profile: finalProfile, account }, 200, env.ALLOWED_ORIGIN);

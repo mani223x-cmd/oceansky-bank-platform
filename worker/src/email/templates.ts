@@ -28,13 +28,13 @@
 // ============================================================================
 
 // OceanSky brand palette (matches the frontend's tailwind tokens).
-const TEAL = "#0E8F8F";
-const TEAL_DARK = "#0A6E6E";
-const INK = "#0B1F2A";
-const MUTED = "#5B7280";
-const BORDER = "#E2E8F0";
-const BG = "#F4F7F8";
-const CARD = "#FFFFFF";
+export const TEAL = "#0E8F8F";
+export const TEAL_DARK = "#0A6E6E";
+export const INK = "#0B1F2A";
+export const MUTED = "#5B7280";
+export const BORDER = "#E2E8F0";
+export const BG = "#F4F7F8";
+export const CARD = "#FFFFFF";
 
 export interface RenderedEmail {
   subject: string;
@@ -178,7 +178,7 @@ export function passwordResetEmail(resetLink: string, toEmail: string): Rendered
 // Internal helpers
 // ---------------------------------------------------------------------------
 
-function wrapHtml(subject: string, bodyInner: string): string {
+export function wrapHtml(subject: string, bodyInner: string): string {
   return `<!DOCTYPE html>
 <html lang="en">
 <head>
@@ -221,7 +221,7 @@ function securityNotice(): string {
     </div>`;
 }
 
-function footer(): string {
+export function footer(): string {
   return `
     <hr style="margin:24px 0;border:none;border-top:1px solid ${BORDER};">
     <p style="margin:0;color:${MUTED};font-size:12px;line-height:1.5;">
@@ -241,7 +241,7 @@ function maskForGreeting(email: string): string {
   return `(${local.slice(0, 1)}•••@${domain})`;
 }
 
-function escapeHtml(s: string): string {
+export function escapeHtml(s: string): string {
   return s
     .replace(/&/g, "&amp;")
     .replace(/</g, "&lt;")
@@ -249,6 +249,6 @@ function escapeHtml(s: string): string {
     .replace(/"/g, "&quot;")
     .replace(/'/g, "&#39;");
 }
-function escapeAttr(s: string): string {
+export function escapeAttr(s: string): string {
   return escapeHtml(s);
 }

@@ -55,6 +55,18 @@ import { handleRequestPasswordReset } from "./routes/request-password-reset";
 import { handleCheckSession } from "./routes/check-session";
 import { handleCreateCustomerProfile } from "./routes/create-customer-profile";
 import { handleSignOut } from "./routes/sign-out";
+import {
+  handleListNotifications,
+  handleUnreadCount,
+  handleMarkNotificationRead,
+  handleMarkAllRead,
+  handleGetPreferences,
+  handleUpdatePreferences,
+  handleAdminListNotifications,
+  handleAdminUnreadCount,
+  handleAdminMarkAllRead,
+  handleAdminBroadcast,
+} from "./routes/notifications";
 
 // Exact-match routes — "METHOD /path" → handler.
 const EXACT_ROUTES: Record<string, (request: Request, env: Env) => Promise<Response>> = {
@@ -74,6 +86,17 @@ const EXACT_ROUTES: Record<string, (request: Request, env: Env) => Promise<Respo
   "POST /api/customer/create-profile": handleCreateCustomerProfile,
   // Sign-out (revoke session grant):
   "POST /api/auth/sign-out": handleSignOut,
+  // Customer notification endpoints (require session grant):
+  "GET /api/customer/notifications": handleListNotifications,
+  "GET /api/customer/notifications/unread-count": handleUnreadCount,
+  "POST /api/customer/notifications/mark-all-read": handleMarkAllRead,
+  "GET /api/customer/notifications/preferences": handleGetPreferences,
+  "PUT /api/customer/notifications/preferences": handleUpdatePreferences,
+  // Admin notification endpoints (require admin claim):
+  "GET /api/admin/notifications": handleAdminListNotifications,
+  "GET /api/admin/notifications/unread-count": handleAdminUnreadCount,
+  "POST /api/admin/notifications/mark-all-read": handleAdminMarkAllRead,
+  "POST /api/admin/notifications/broadcast": handleAdminBroadcast,
 };
 
 // Pattern routes — for paths with parameters (e.g., /api/admin/customers/:customerId/accounts).
@@ -97,6 +120,13 @@ const PATTERN_ROUTES: PatternRoute[] = [
     segments: ["api", "admin", "transactions", ":transactionId"],
     paramNames: ["transactionId"],
     handler: (req, env, params) => handleTransactionDetail(req, env, params.transactionId),
+  },
+  // Notification mark-read (customer):
+  {
+    method: "POST",
+    segments: ["api", "customer", "notifications", ":notificationId", "mark-read"],
+    paramNames: ["notificationId"],
+    handler: (req, env, params) => handleMarkNotificationRead(req, env, params.notificationId),
   },
 ];
 

@@ -4,6 +4,8 @@ import { useEffect } from "react";
 import { useRouterStore } from "@/lib/router";
 import { useAuthStore } from "@/lib/store/auth.store";
 import { useUIStore } from "@/lib/store/ui.store";
+import { useNotificationStore } from "@/lib/store/notification.store";
+import { services } from "@/lib/services";
 import { Sheet, SheetContent } from "@/components/ui/sheet";
 import { AdminSidebar } from "@/components/admin/AdminSidebar";
 import { AdminTopbar } from "@/components/admin/AdminTopbar";
@@ -30,13 +32,28 @@ export function AdminApp() {
   const isAdmin = useAuthStore((s) => s.isAdmin);
   const sidebarOpen = useUIStore((s) => s.sidebarOpen);
   const setSidebarOpen = useUIStore((s) => s.setSidebarOpen);
+  const setNotifications = useNotificationStore((s) => s.setItems);
 
   useEffect(() => {
     if (!firebaseUid || !isAdmin) {
       go("/admin/login");
       return;
     }
-  }, [firebaseUid, isAdmin, go]);
+    // Load admin notifications on mount. Calls the Worker
+    // /api/admin/notifications endpoint when NEXT_PUBLIC_WORKER_URL is
+    // configured.
+    services.notification.listAdminNotifications().then((res) => {
+      if (res.ok && res.data) setNotifications(res.data);
+    });
+  }, [firebaseUid, isAdmin, go, setNotifications]);
+
+  // Clear notifications on sign-out so a previous user's data is not visible.
+  const clearNotifications = useNotificationStore((s) => s.clear);
+  useEffect(() => {
+    if (!firebaseUid || !isAdmin) {
+      clearNotifications();
+    }
+  }, [firebaseUid, isAdmin, clearNotifications]);
 
   if (!firebaseUid || !isAdmin) {
     return null;

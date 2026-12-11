@@ -50,6 +50,8 @@ import type {
   Account,
   AdminUser,
   AppNotification,
+  NotificationPreferences,
+  NotificationType,
   AuditLogEntry,
   BankCard,
   BankSettings,
@@ -67,7 +69,6 @@ import type {
   LedgerTransactionListResponse,
   LedgerTransactionDetailResponse,
   FAQItem,
-  NotificationPreferences,
   RiskCase,
   RiskLevel,
   ServiceResult,
@@ -966,20 +967,381 @@ export const billService = {
 // ----------------------------------------------------------------------------
 // NOTIFICATIONS SERVICE
 // ----------------------------------------------------------------------------
+// Worker-backed notification service. Calls the Cloudflare Worker
+// /api/customer/notifications endpoints with Firebase ID token + session
+// grant. Falls back to mock data only when NEXT_PUBLIC_WORKER_URL is not
+// configured (development without a backend).
+// ----------------------------------------------------------------------------
 export const notificationService = {
-  async listByUser(userId: string): Promise<ServiceResult<AppNotification[]>> {
-    return delay(ok(db.notifications.filter((n) => n.userId === userId)));
+  async listByUser(_userId: string): Promise<ServiceResult<AppNotification[]>> {
+    const workerUrl = process.env.NEXT_PUBLIC_WORKER_URL;
+    if (!workerUrl) {
+      // Mock fallback for development without a backend.
+      return delay(ok(db.notifications.filter((n) => n.userId === _userId)));
+    }
+    const authToken = await getAuthToken();
+    if (!authToken) {
+      return err("Authentication is required to view notifications.", "AUTH_NOT_READY");
+    }
+    try {
+      const headers: Record<string, string> = {
+        Authorization: `Bearer ${authToken}`,
+      };
+      const sessionSecret = useAuthStore.getState().sessionSecret;
+      if (sessionSecret) {
+        headers["X-OceanSky-Session"] = sessionSecret;
+      }
+      const res = await fetch(`${workerUrl}/api/customer/notifications?limit=50`, {
+        method: "GET",
+        headers,
+      });
+      const result = await res.json();
+      if (result.ok && result.data) {
+        const notifications = (result.data.notifications || []).map(mapWorkerNotification);
+        return ok(notifications);
+      }
+      return err(result.error || "Unable to load notifications.", result.code);
+    } catch {
+      return err("Unable to reach the notification service.", "NETWORK_ERROR");
+    }
   },
+
+  async getUnreadCount(): Promise<ServiceResult<{ unreadCount: number }>> {
+    const workerUrl = process.env.NEXT_PUBLIC_WORKER_URL;
+    if (!workerUrl) {
+      const count = db.notifications.filter((n) => n.userId === "usr_001" && !n.read).length;
+      return ok({ unreadCount: count });
+    }
+    const authToken = await getAuthToken();
+    if (!authToken) {
+      return ok({ unreadCount: 0 });
+    }
+    try {
+      const headers: Record<string, string> = {
+        Authorization: `Bearer ${authToken}`,
+      };
+      const sessionSecret = useAuthStore.getState().sessionSecret;
+      if (sessionSecret) {
+        headers["X-OceanSky-Session"] = sessionSecret;
+      }
+      const res = await fetch(`${workerUrl}/api/customer/notifications/unread-count`, {
+        method: "GET",
+        headers,
+      });
+      const result = await res.json();
+      if (result.ok && result.data) {
+        return ok({ unreadCount: result.data.unreadCount ?? 0 });
+      }
+      return ok({ unreadCount: 0 });
+    } catch {
+      return ok({ unreadCount: 0 });
+    }
+  },
+
   async markRead(id: string): Promise<ServiceResult<{ ok: true }>> {
-    const n = db.notifications.find((x) => x.id === id);
-    if (n) n.read = true;
-    return delay(ok({ ok: true as const }), 80);
+    const workerUrl = process.env.NEXT_PUBLIC_WORKER_URL;
+    if (!workerUrl) {
+      const n = db.notifications.find((x) => x.id === id);
+      if (n) n.read = true;
+      return delay(ok({ ok: true as const }), 80);
+    }
+    const authToken = await getAuthToken();
+    if (!authToken) {
+      return err("Authentication is required.", "AUTH_NOT_READY");
+    }
+    try {
+      const headers: Record<string, string> = {
+        Authorization: `Bearer ${authToken}`,
+      };
+      const sessionSecret = useAuthStore.getState().sessionSecret;
+      if (sessionSecret) {
+        headers["X-OceanSky-Session"] = sessionSecret;
+      }
+      const res = await fetch(`${workerUrl}/api/customer/notifications/${encodeURIComponent(id)}/mark-read`, {
+        method: "POST",
+        headers,
+      });
+      const result = await res.json();
+      if (result.ok) {
+        return ok({ ok: true as const });
+      }
+      return err(result.error || "Unable to mark notification as read.", result.code);
+    } catch {
+      return err("Unable to reach the notification service.", "NETWORK_ERROR");
+    }
   },
-  async markAllRead(userId: string): Promise<ServiceResult<{ ok: true }>> {
-    db.notifications.filter((n) => n.userId === userId).forEach((n) => (n.read = true));
-    return delay(ok({ ok: true as const }), 150);
+
+  async markAllRead(_userId: string): Promise<ServiceResult<{ ok: true }>> {
+    const workerUrl = process.env.NEXT_PUBLIC_WORKER_URL;
+    if (!workerUrl) {
+      db.notifications.filter((n) => n.userId === _userId).forEach((n) => (n.read = true));
+      return delay(ok({ ok: true as const }), 150);
+    }
+    const authToken = await getAuthToken();
+    if (!authToken) {
+      return err("Authentication is required.", "AUTH_NOT_READY");
+    }
+    try {
+      const headers: Record<string, string> = {
+        Authorization: `Bearer ${authToken}`,
+      };
+      const sessionSecret = useAuthStore.getState().sessionSecret;
+      if (sessionSecret) {
+        headers["X-OceanSky-Session"] = sessionSecret;
+      }
+      const res = await fetch(`${workerUrl}/api/customer/notifications/mark-all-read`, {
+        method: "POST",
+        headers,
+      });
+      const result = await res.json();
+      if (result.ok) {
+        return ok({ ok: true as const });
+      }
+      return err(result.error || "Unable to mark notifications as read.", result.code);
+    } catch {
+      return err("Unable to reach the notification service.", "NETWORK_ERROR");
+    }
+  },
+
+  async getPreferences(): Promise<ServiceResult<NotificationPreferences>> {
+    const workerUrl = process.env.NEXT_PUBLIC_WORKER_URL;
+    if (!workerUrl) {
+      const prefs = db.notificationPrefs.find((p) => p.userId === "usr_001") ?? {
+        userId: "usr_001",
+        channels: { push: true, email: true, sms: false },
+        categories: { transaction: true, security: true, promo: false, system: true, support: true },
+      };
+      return delay(ok(prefs));
+    }
+    const authToken = await getAuthToken();
+    if (!authToken) {
+      return err("Authentication is required.", "AUTH_NOT_READY");
+    }
+    try {
+      const headers: Record<string, string> = {
+        Authorization: `Bearer ${authToken}`,
+      };
+      const sessionSecret = useAuthStore.getState().sessionSecret;
+      if (sessionSecret) {
+        headers["X-OceanSky-Session"] = sessionSecret;
+      }
+      const res = await fetch(`${workerUrl}/api/customer/notifications/preferences`, {
+        method: "GET",
+        headers,
+      });
+      const result = await res.json();
+      if (result.ok && result.data) {
+        return ok(mapWorkerPreferences(result.data));
+      }
+      return err(result.error || "Unable to load preferences.", result.code);
+    } catch {
+      return err("Unable to reach the notification service.", "NETWORK_ERROR");
+    }
+  },
+
+  async updatePreferences(prefs: Partial<NotificationPreferences>): Promise<ServiceResult<NotificationPreferences>> {
+    const workerUrl = process.env.NEXT_PUBLIC_WORKER_URL;
+    if (!workerUrl) {
+      const idx = db.notificationPrefs.findIndex((p) => p.userId === "usr_001");
+      if (idx >= 0) {
+        db.notificationPrefs[idx] = { ...db.notificationPrefs[idx], ...prefs };
+        return delay(ok(db.notificationPrefs[idx]));
+      }
+      return delay(ok(prefs as NotificationPreferences));
+    }
+    const authToken = await getAuthToken();
+    if (!authToken) {
+      return err("Authentication is required.", "AUTH_NOT_READY");
+    }
+    try {
+      const headers: Record<string, string> = {
+        Authorization: `Bearer ${authToken}`,
+        "Content-Type": "application/json",
+      };
+      const sessionSecret = useAuthStore.getState().sessionSecret;
+      if (sessionSecret) {
+        headers["X-OceanSky-Session"] = sessionSecret;
+      }
+      const res = await fetch(`${workerUrl}/api/customer/notifications/preferences`, {
+        method: "PUT",
+        headers,
+        body: JSON.stringify({
+          channels: prefs.channels,
+          categories: prefs.categories,
+        }),
+      });
+      const result = await res.json();
+      if (result.ok && result.data) {
+        return ok(mapWorkerPreferences(result.data));
+      }
+      return err(result.error || "Unable to update preferences.", result.code);
+    } catch {
+      return err("Unable to reach the notification service.", "NETWORK_ERROR");
+    }
+  },
+
+  // ---- Admin notification methods ----
+
+  async listAdminNotifications(): Promise<ServiceResult<AppNotification[]>> {
+    const workerUrl = process.env.NEXT_PUBLIC_WORKER_URL;
+    if (!workerUrl) {
+      return delay(ok([]));
+    }
+    const authToken = await getAuthToken();
+    if (!authToken) {
+      return err("Authentication is required.", "AUTH_NOT_READY");
+    }
+    try {
+      const res = await fetch(`${workerUrl}/api/admin/notifications?limit=50`, {
+        method: "GET",
+        headers: { Authorization: `Bearer ${authToken}` },
+      });
+      const result = await res.json();
+      if (result.ok && result.data) {
+        return ok((result.data.notifications || []).map(mapWorkerNotification));
+      }
+      return err(result.error || "Unable to load admin notifications.", result.code);
+    } catch {
+      return err("Unable to reach the notification service.", "NETWORK_ERROR");
+    }
+  },
+
+  async adminUnreadCount(): Promise<ServiceResult<{ unreadCount: number }>> {
+    const workerUrl = process.env.NEXT_PUBLIC_WORKER_URL;
+    if (!workerUrl) {
+      return ok({ unreadCount: 0 });
+    }
+    const authToken = await getAuthToken();
+    if (!authToken) {
+      return ok({ unreadCount: 0 });
+    }
+    try {
+      const res = await fetch(`${workerUrl}/api/admin/notifications/unread-count`, {
+        method: "GET",
+        headers: { Authorization: `Bearer ${authToken}` },
+      });
+      const result = await res.json();
+      if (result.ok && result.data) {
+        return ok({ unreadCount: result.data.unreadCount ?? 0 });
+      }
+      return ok({ unreadCount: 0 });
+    } catch {
+      return ok({ unreadCount: 0 });
+    }
+  },
+
+  async adminMarkAllRead(): Promise<ServiceResult<{ ok: true }>> {
+    const workerUrl = process.env.NEXT_PUBLIC_WORKER_URL;
+    if (!workerUrl) {
+      return delay(ok({ ok: true as const }), 150);
+    }
+    const authToken = await getAuthToken();
+    if (!authToken) {
+      return err("Authentication is required.", "AUTH_NOT_READY");
+    }
+    try {
+      const res = await fetch(`${workerUrl}/api/admin/notifications/mark-all-read`, {
+        method: "POST",
+        headers: { Authorization: `Bearer ${authToken}` },
+      });
+      const result = await res.json();
+      if (result.ok) {
+        return ok({ ok: true as const });
+      }
+      return err(result.error || "Unable to mark notifications as read.", result.code);
+    } catch {
+      return err("Unable to reach the notification service.", "NETWORK_ERROR");
+    }
+  },
+
+  async adminBroadcast(payload: {
+    title: string;
+    message: string;
+    type: NotificationType;
+    audience: "all" | "premium" | "standard" | "private";
+  }): Promise<ServiceResult<{ sent: number }>> {
+    const workerUrl = process.env.NEXT_PUBLIC_WORKER_URL;
+    if (!workerUrl) {
+      // Mock fallback
+      const targets = payload.audience === "all" ? db.users : db.users.filter((u) => u.tier === payload.audience);
+      targets.forEach((u) => {
+        db.notifications.unshift({
+          id: nextId("ntf"),
+          userId: u.id,
+          type: payload.type,
+          title: payload.title,
+          body: payload.message,
+          read: false,
+          createdAt: new Date().toISOString(),
+        });
+      });
+      return delay(ok({ sent: targets.length }));
+    }
+    const authToken = await getAuthToken();
+    if (!authToken) {
+      return err("Authentication is required.", "AUTH_NOT_READY");
+    }
+    try {
+      const res = await fetch(`${workerUrl}/api/admin/notifications/broadcast`, {
+        method: "POST",
+        headers: {
+          Authorization: `Bearer ${authToken}`,
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({
+          title: payload.title,
+          message: payload.message,
+          category: payload.type,
+          audience: payload.audience,
+        }),
+      });
+      const result = await res.json();
+      if (result.ok && result.data) {
+        return ok({ sent: result.data.sent ?? 0 });
+      }
+      return err(result.error || "Unable to send broadcast.", result.code);
+    } catch {
+      return err("Unable to reach the notification service.", "NETWORK_ERROR");
+    }
   },
 };
+
+// ---------------------------------------------------------------------------
+// Worker → Frontend notification mapping
+// ---------------------------------------------------------------------------
+function mapWorkerNotification(raw: Record<string, unknown>): AppNotification {
+  return {
+    id: String(raw.id ?? raw.notificationId ?? ""),
+    userId: String(raw.recipientUid ?? ""),
+    type: (String(raw.type ?? raw.category ?? "system") as NotificationType) || "system",
+    title: String(raw.title ?? ""),
+    body: String(raw.body ?? raw.message ?? ""),
+    read: Boolean(raw.read ?? raw.isRead ?? false),
+    createdAt: String(raw.createdAt ?? new Date().toISOString()),
+    actionUrl: raw.actionUrl ? String(raw.actionUrl) : undefined,
+    actionLabel: raw.actionLabel ? String(raw.actionLabel) : undefined,
+  };
+}
+
+function mapWorkerPreferences(raw: Record<string, unknown>): NotificationPreferences {
+  const channels = (raw.channels ?? {}) as Record<string, unknown>;
+  const categories = (raw.categories ?? {}) as Record<string, unknown>;
+  return {
+    userId: String(raw.uid ?? ""),
+    channels: {
+      push: Boolean(channels.push ?? false),
+      email: Boolean(channels.email ?? true),
+      sms: false, // SMS not supported in this implementation
+    },
+    categories: {
+      transaction: Boolean(categories.transaction ?? true),
+      security: Boolean(categories.security ?? true),
+      promo: Boolean(categories.promo ?? false),
+      system: Boolean(categories.system ?? true),
+      support: Boolean(categories.support ?? true),
+    },
+  };
+}
 
 // ----------------------------------------------------------------------------
 // SUPPORT SERVICE

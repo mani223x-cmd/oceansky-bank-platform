@@ -343,6 +343,38 @@ export async function handleCreditAccount(
   // 6. Execute the atomic credit transaction (with one retry on conflict).
   try {
     const result = await executeCreditTransaction(firestore, admin, body, idempotencyKey);
+
+    // 7. Send a transaction notification to the customer (non-fatal).
+    //    This runs AFTER the transaction is committed — the notification
+    //    never blocks or reverses the credit. Email is sent if the customer
+    //    has email notifications enabled.
+    try {
+      const { notifyTransaction } = await import("../notifications/engine");
+      // Look up the customer's email and account last4 for the notification.
+      const customerDoc = await firestore.getDoc(`bank/data/customers/${body.customerId}`);
+      const customerEmail = customerDoc?.email as string | undefined;
+      const accountDoc = await firestore.getDoc(`bank/data/accounts/${body.accountId}`);
+      const accountNumber = accountDoc?.accountNumber as string | undefined;
+      const accountLast4 = accountNumber ? accountNumber.slice(-4) : undefined;
+
+      await notifyTransaction(firestore, env, {
+        recipientUid: body.customerId,
+        recipientEmail: customerEmail,
+        direction: "in",
+        type: "credit",
+        amount: body.amount,
+        currency: body.currency,
+        reference: result.reference,
+        description: body.reason || "Account credited",
+        status: "success",
+        accountLast4,
+        balanceAfter: result.newAvailableBalance,
+        transactionId: result.transactionId,
+      });
+    } catch (notifErr) {
+      console.error("Credit notification failed (non-fatal):", notifErr instanceof Error ? notifErr.message : String(notifErr));
+    }
+
     return ok(result, 200, env.ALLOWED_ORIGIN);
   } catch (err) {
     const message = err instanceof Error ? err.message : String(err);

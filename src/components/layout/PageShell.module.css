@@ -1,0 +1,9 @@
+.shell {
+  max-width: var(--os-frame-max-width);
+  margin: 0 auto;
+  min-height: 100vh;
+  background: var(--os-ivory);
+  display: flex;
+  flex-direction: column;
+  position: relative;
+}
